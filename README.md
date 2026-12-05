@@ -446,11 +446,14 @@ The project is designed to run as:
 `render.yaml` is a complete Render Blueprint for the API, PostgreSQL, Redis, and
 static frontend. The frontend can also be deployed as a container:
 
+The API URL is compiled into the static bundle, so pass it as a build argument
+rather than at runtime:
+
 ```bash
-docker build -t incident-copilot-frontend ./frontend
-docker run --rm -p 8080:80 \
-  -e VITE_API_BASE_URL=https://your-api.example.com \
-  incident-copilot-frontend
+docker build \
+  --build-arg VITE_API_BASE_URL=https://your-api.example.com \
+  -t incident-copilot-frontend ./frontend
+docker run --rm -p 8080:80 incident-copilot-frontend
 ```
 
 Production URLs from the existing deployment:

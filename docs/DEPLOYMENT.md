@@ -155,6 +155,9 @@ sets `APP_ENV=production`:
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
+This overlay uses the `!override` tag for published ports, so it requires
+Docker Compose v2.24 or newer. Check with `docker compose version`.
+
 Put a TLS-terminating reverse proxy or platform router in front of the backend.
 Do not expose PostgreSQL or Redis publicly.
 

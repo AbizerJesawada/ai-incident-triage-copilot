@@ -6,18 +6,21 @@
 #
 # Note: verify that your Render Postgres plan supports the `vector` extension.
 # If it does not, the API still starts and semantic search falls back to TF-IDF.
+#
+# The trained model artifact is committed under backend/artifacts, so the
+# Docker build is self-contained.
 
 services:
   - type: web
     name: incident-copilot-api
     runtime: docker
-    plan: starter
+    plan: 0.5c-512mb
     region: oregon
     dockerfilePath: ./backend/Dockerfile
     dockerContext: ./backend
     healthCheckPath: /ready
     preDeployCommand: alembic upgrade head
-    autoDeploy: true
+    autoDeployTrigger: commit
     envVars:
       - key: APP_ENV
         value: production
@@ -43,7 +46,7 @@ services:
         sync: false
       - key: RATE_LIMIT_REDIS_URL
         fromService:
-          type: redis
+          type: keyvalue
           name: incident-copilot-cache
           property: connectionString
       - key: RATE_LIMIT_REDIS_PREFIX
@@ -55,9 +58,9 @@ services:
       - key: SLO_BUDGET_PERCENT
         value: "10"
 
-  - type: redis
+  - type: keyvalue
     name: incident-copilot-cache
-    plan: starter
+    plan: free
     region: oregon
     maxmemoryPolicy: allkeys-lru
     ipAllowList: []
@@ -65,11 +68,9 @@ services:
   - type: web
     name: incident-copilot-frontend
     runtime: static
-    plan: starter
-    region: oregon
     buildCommand: cd frontend && npm ci && npm run build
     staticPublishPath: ./frontend/dist
-    autoDeploy: true
+    autoDeployTrigger: commit
     envVars:
       - key: VITE_API_BASE_URL
         sync: false
@@ -80,6 +81,6 @@ services:
 
 databases:
   - name: incident-copilot-db
-    plan: starter
+    plan: 0.5c-1g
     region: oregon
     postgresMajorVersion: "16"

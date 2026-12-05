@@ -1,0 +1,6 @@
+Fix Render Blueprint spec and frontend build-arg docs
+
+Validates render.yaml against the official Render Blueprint schema and
+corrects plan names, the key-value service type, static-site fields, and
+the deploy trigger. Documents that VITE_API_BASE_URL is a build argument
+for the frontend container and pins the Compose overlay to v2.24+.
