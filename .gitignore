@@ -38,3 +38,6 @@ ngrok
 sample-data/external/
 .DS_Store
 Thumbs.db
+
+# Local helper files
+.commitmsg.txt
