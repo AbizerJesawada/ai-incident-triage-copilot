@@ -1,7 +1,7 @@
 import json
 import os
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from time import perf_counter
 from uuid import UUID
 
@@ -23,6 +23,10 @@ from app.correlation_service import (
     build_root_cause_hypothesis,
     refresh_incident_change_correlations,
 )
+from app.config import (
+    build_readiness_report,
+    log_environment_validation,
+)
 from app.database import Base, engine, get_db
 from app.escalation_router import route_incident
 from app.fix_memory_service import (
@@ -31,6 +35,7 @@ from app.fix_memory_service import (
 )
 from app.llm_service import (
     generate_incident_briefing,
+    generate_post_incident_review,
     validate_briefing_evidence,
 )
 from app.ml_classifier import get_model_metadata, predict_incident
@@ -41,8 +46,11 @@ from app.models import (
     FixMemoryReuse,
     Incident,
     IncidentChangeCorrelation,
+    IncidentComment,
     IncidentReview,
     LLMGenerationLog,
+    OnCallSchedule,
+    PostIncidentReview,
     RemediationRecommendation,
     User,
 )
@@ -53,22 +61,33 @@ from app.rate_limit import rate_limit
 from app.remediation_service import (
     generate_remediation_recommendations,
 )
+from app.semantic_search_service import (
+    find_semantic_similar_incidents,
+    semantic_search_status,
+    store_incident_embeddings,
+)
 from app.schemas import (
     BriefingSnapshotResponse,
     ChangeEventCreate,
     ChangeEventResponse,
+    DuplicateCandidateResponse,
     EngineerNotificationResponse,
+    EngineerOptionResponse,
     FeedbackTrainingExample,
     FixMemoryInsightsResponse,
     FixMemoryResponse,
     FixMemoryReuseCreate,
     FixMemoryReuseResponse,
+    IncidentAssigneeUpdate,
     IncidentBriefingResponse,
     IncidentChangeCorrelationResponse,
     IncidentClassificationRequest,
     IncidentClassificationResponse,
+    IncidentCommentCreate,
+    IncidentCommentResponse,
     IncidentCorrelationTimelineItem,
     IncidentCreate,
+    IncidentMergeRequest,
     IncidentResponse,
     IncidentResolutionCreate,
     IncidentReviewCreate,
@@ -77,11 +96,15 @@ from app.schemas import (
     IncidentUpdate,
     LLMGenerationLogResponse,
     LLMGenerationSummaryResponse,
+    OnCallScheduleCreate,
+    OnCallScheduleResponse,
     PaginatedIncidentsResponse,
+    PostIncidentReviewResponse,
     RemediationRecommendationResponse,
     RemediationRecommendationReview,
     RootCauseHypothesisResponse,
     SimilarIncidentResponse,
+    SloBurnResponse,
     AccessTokenResponse,
     CurrentUserResponse,
     UserLoginRequest,
@@ -147,8 +170,58 @@ def get_allowed_origins() -> list[str]:
     ]
 
 
+def _ensure_incident_access(
+    incident: Incident,
+    current_user: User,
+) -> None:
+    if (
+        current_user.role != "engineer"
+        and incident.reported_by_user_id != current_user.id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have access to this incident.",
+        )
+
+
+def _attach_assignee_name(
+    db: Session,
+    incident: Incident,
+) -> Incident:
+    incident.assigned_to_name = None
+
+    if incident.assigned_to_user_id is not None:
+        assignee = db.get(User, incident.assigned_to_user_id)
+        incident.assigned_to_name = (
+            assignee.full_name if assignee is not None else None
+        )
+
+    return incident
+
+
+def _current_on_call_name(
+    db: Session,
+    service_name: str,
+    now: datetime | None = None,
+) -> str | None:
+    moment = now or datetime.now(timezone.utc)
+    schedule = db.scalar(
+        select(OnCallSchedule)
+        .where(
+            OnCallSchedule.service_name == service_name,
+            OnCallSchedule.starts_at <= moment,
+            OnCallSchedule.ends_at > moment,
+        )
+        .order_by(OnCallSchedule.starts_at.desc())
+        .limit(1)
+    )
+
+    return schedule.engineer_name if schedule is not None else None
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    log_environment_validation()
     Base.metadata.create_all(bind=engine)
     yield
 
@@ -279,6 +352,23 @@ def get_my_account(
     return current_user
 
 
+@app.get(
+    "/engineers",
+    response_model=list[EngineerOptionResponse],
+)
+def list_engineers(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+) -> list[User]:
+    return list(
+        db.scalars(
+            select(User)
+            .where(User.role == "engineer")
+            .order_by(User.full_name)
+        ).all()
+    )
+
+
 @app.get("/health")
 def health_check(
     db: Session = Depends(get_db),
@@ -296,6 +386,28 @@ def health_check(
         "service": "ai-incident-triage-copilot-backend",
         "database": "ok",
     }
+
+
+@app.get("/ready")
+def readiness_check(
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    report = build_readiness_report(db)
+
+    if report["status"] != "ok":
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=report,
+        )
+
+    return report
+
+
+@app.get("/semantic-search/status")
+def get_semantic_search_status(
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    return semantic_search_status(db)
 
 @app.get("/dashboard", include_in_schema=False)
 def dashboard() -> RedirectResponse:
@@ -664,6 +776,195 @@ def list_sla_breaches(
     ]
 
 
+@app.get(
+    "/analytics/sla-burn",
+    response_model=SloBurnResponse,
+)
+def get_sla_burn_rate(
+    window_hours: int = Query(default=24, ge=1, le=720),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+) -> SloBurnResponse:
+    try:
+        budget_percent = float(
+            os.getenv("SLO_BUDGET_PERCENT", "10")
+        )
+    except ValueError:
+        budget_percent = 10.0
+
+    budget_percent = min(max(budget_percent, 0.1), 100.0)
+    budget_ratio = budget_percent / 100
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(hours=window_hours)
+
+    incidents = list(
+        db.scalars(
+            select(Incident).where(
+                Incident.status != "resolved",
+                Incident.created_at >= cutoff,
+            )
+        ).all()
+    )
+
+    per_service: dict[str, dict[str, int]] = {}
+
+    for incident in incidents:
+        service = incident.service_name
+        counts = per_service.setdefault(
+            service,
+            {
+                "open": 0,
+                "breached": 0,
+                "at_risk": 0,
+                "on_track": 0,
+            },
+        )
+        counts["open"] += 1
+        status_value = calculate_sla_status(
+            sla_due_at=incident.sla_due_at,
+            predicted_severity=(
+                incident.predicted_severity or "medium"
+            ),
+            now=now,
+        )
+
+        if status_value == "breached":
+            counts["breached"] += 1
+        elif status_value == "at_risk":
+            counts["at_risk"] += 1
+        else:
+            counts["on_track"] += 1
+
+    services = []
+
+    for service_name in sorted(per_service):
+        counts = per_service[service_name]
+        breach_ratio = (
+            counts["breached"] / counts["open"]
+            if counts["open"]
+            else 0.0
+        )
+        burn_rate = round(breach_ratio / budget_ratio, 2)
+
+        if burn_rate >= 2:
+            burn_status = "critical"
+        elif burn_rate >= 1:
+            burn_status = "warning"
+        else:
+            burn_status = "healthy"
+
+        services.append(
+            {
+                "service_name": service_name,
+                "open_incidents": counts["open"],
+                "breached": counts["breached"],
+                "at_risk": counts["at_risk"],
+                "on_track": counts["on_track"],
+                "breach_ratio": round(breach_ratio, 4),
+                "burn_rate": burn_rate,
+                "status": burn_status,
+                "current_on_call": _current_on_call_name(
+                    db,
+                    service_name,
+                    now=now,
+                ),
+            }
+        )
+
+    return SloBurnResponse(
+        window_hours=window_hours,
+        budget_percent=budget_percent,
+        generated_at=now,
+        services=services,
+    )
+
+
+@app.get(
+    "/on-call",
+    response_model=list[OnCallScheduleResponse],
+)
+def list_on_call_schedules(
+    service_name: str | None = None,
+    include_past: bool = False,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+) -> list[OnCallSchedule]:
+    statement = select(OnCallSchedule)
+
+    if service_name:
+        statement = statement.where(
+            OnCallSchedule.service_name == service_name
+        )
+
+    if not include_past:
+        statement = statement.where(
+            OnCallSchedule.ends_at >= datetime.now(timezone.utc)
+        )
+
+    statement = statement.order_by(OnCallSchedule.starts_at.asc())
+
+    return list(db.scalars(statement).all())
+
+
+@app.post(
+    "/on-call",
+    response_model=OnCallScheduleResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_on_call_schedule(
+    schedule_data: OnCallScheduleCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+) -> OnCallSchedule:
+    engineer = db.get(User, schedule_data.engineer_user_id)
+
+    if engineer is None or engineer.role != "engineer":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="On-call owner must be an existing engineer.",
+        )
+
+    if schedule_data.ends_at <= schedule_data.starts_at:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The on-call window must end after it starts.",
+        )
+
+    schedule = OnCallSchedule(
+        service_name=schedule_data.service_name.strip(),
+        engineer_user_id=engineer.id,
+        engineer_name=engineer.full_name,
+        starts_at=schedule_data.starts_at,
+        ends_at=schedule_data.ends_at,
+    )
+    db.add(schedule)
+    db.commit()
+    db.refresh(schedule)
+
+    return schedule
+
+
+@app.delete(
+    "/on-call/{schedule_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_on_call_schedule(
+    schedule_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+) -> None:
+    schedule = db.get(OnCallSchedule, schedule_id)
+
+    if schedule is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="On-call schedule not found.",
+        )
+
+    db.delete(schedule)
+    db.commit()
+
+
 @app.post(
     "/incidents/{incident_id}/resolve",
     response_model=IncidentResponse,
@@ -705,7 +1006,11 @@ def resolve_incident(
     db.commit()
     db.refresh(incident)
 
-    return incident
+    # Index the verified resolution for future semantic retrieval. Failures
+    # fall back to TF-IDF and never block the resolution.
+    store_incident_embeddings(db, [incident])
+
+    return _attach_assignee_name(db, incident)
 
 
 @app.get(
@@ -724,6 +1029,30 @@ def list_similar_incidents(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Incident not found.",
         )
+
+    semantic_matches = find_semantic_similar_incidents(
+        db=db,
+        incident=incident,
+        limit=3,
+    )
+
+    if semantic_matches is not None:
+        return [
+            SimilarIncidentResponse(
+                id=match["id"],
+                title=match["title"],
+                service_name=match["service_name"],
+                status=match["status"],
+                predicted_category=match["predicted_category"],
+                predicted_severity=match["predicted_severity"],
+                similarity_score=round(
+                    float(match["similarity_score"]),
+                    4,
+                ),
+                created_at=match["created_at"],
+            )
+            for match in semantic_matches
+        ]
 
     candidates = list(
         db.scalars(
@@ -961,7 +1290,7 @@ def get_incident(
             detail="You do not have access to this incident.",
         )
 
-    return incident
+    return _attach_assignee_name(db, incident)
 
 
 @app.patch(
@@ -1002,7 +1331,410 @@ def update_incident(
     db.commit()
     db.refresh(incident)
 
-    return incident
+    return _attach_assignee_name(db, incident)
+
+
+@app.patch(
+    "/incidents/{incident_id}/assignee",
+    response_model=IncidentResponse,
+)
+def assign_incident(
+    incident_id: UUID,
+    assignment: IncidentAssigneeUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+) -> Incident:
+    incident = db.get(Incident, incident_id)
+
+    if incident is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Incident not found.",
+        )
+
+    if assignment.assigned_to_user_id is None:
+        incident.assigned_to_user_id = None
+    else:
+        assignee = db.get(User, assignment.assigned_to_user_id)
+
+        if assignee is None or assignee.role != "engineer":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Assignee must be an existing engineer.",
+            )
+
+        incident.assigned_to_user_id = assignee.id
+
+    db.commit()
+    db.refresh(incident)
+
+    return _attach_assignee_name(db, incident)
+
+
+@app.get(
+    "/incidents/{incident_id}/comments",
+    response_model=list[IncidentCommentResponse],
+)
+def list_incident_comments(
+    incident_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[IncidentComment]:
+    incident = db.get(Incident, incident_id)
+
+    if incident is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Incident not found.",
+        )
+
+    _ensure_incident_access(incident, current_user)
+
+    return list(
+        db.scalars(
+            select(IncidentComment)
+            .where(IncidentComment.incident_id == incident_id)
+            .order_by(IncidentComment.created_at.asc())
+        ).all()
+    )
+
+
+@app.post(
+    "/incidents/{incident_id}/comments",
+    response_model=IncidentCommentResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_incident_comment(
+    incident_id: UUID,
+    comment_data: IncidentCommentCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> IncidentComment:
+    incident = db.get(Incident, incident_id)
+
+    if incident is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Incident not found.",
+        )
+
+    _ensure_incident_access(incident, current_user)
+
+    comment = IncidentComment(
+        incident_id=incident.id,
+        author_user_id=current_user.id,
+        author_name=current_user.full_name,
+        body=comment_data.body.strip(),
+    )
+    db.add(comment)
+    db.commit()
+    db.refresh(comment)
+
+    return comment
+
+
+@app.get(
+    "/incidents/{incident_id}/duplicates",
+    response_model=list[DuplicateCandidateResponse],
+)
+def list_duplicate_candidates(
+    incident_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+) -> list[DuplicateCandidateResponse]:
+    incident = db.get(Incident, incident_id)
+
+    if incident is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Incident not found.",
+        )
+
+    if incident.status == "resolved":
+        return []
+
+    candidates = list(
+        db.scalars(
+            select(Incident)
+            .where(
+                Incident.id != incident.id,
+                Incident.status != "resolved",
+            )
+            .order_by(Incident.created_at.desc())
+            .limit(200)
+        ).all()
+    )
+
+    semantic_matches = find_semantic_similar_incidents(
+        db=db,
+        incident=incident,
+        limit=10,
+    )
+
+    if semantic_matches is not None:
+        open_ids = {candidate.id for candidate in candidates}
+        return [
+            DuplicateCandidateResponse(
+                id=match["id"],
+                title=match["title"],
+                service_name=match["service_name"],
+                status=match["status"],
+                similarity_score=round(
+                    float(match["similarity_score"]),
+                    4,
+                ),
+                created_at=match["created_at"],
+            )
+            for match in semantic_matches
+            if match["id"] in open_ids
+            and float(match["similarity_score"]) >= 0.55
+        ][:5]
+
+    matches = find_similar_incidents(
+        target_title=incident.title,
+        target_description=incident.description,
+        candidate_incidents=candidates,
+        limit=5,
+    )
+
+    return [
+        DuplicateCandidateResponse(
+            id=match.id,
+            title=match.title,
+            service_name=match.service_name,
+            status=match.status,
+            similarity_score=round(score, 4),
+            created_at=match.created_at,
+        )
+        for match, score in matches
+        if score >= 0.35
+    ]
+
+
+@app.post(
+    "/incidents/{incident_id}/merge",
+    response_model=IncidentResponse,
+)
+def merge_duplicate_incident(
+    incident_id: UUID,
+    merge_data: IncidentMergeRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+) -> Incident:
+    canonical = db.get(Incident, incident_id)
+    duplicate = db.get(Incident, merge_data.duplicate_incident_id)
+
+    if canonical is None or duplicate is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Incident not found.",
+        )
+
+    if canonical.id == duplicate.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An incident cannot be merged into itself.",
+        )
+
+    if duplicate.status == "resolved":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The duplicate incident is already resolved.",
+        )
+
+    now = datetime.now(timezone.utc)
+    duplicate.status = "resolved"
+    duplicate.sla_status = "resolved"
+    duplicate.resolved_by = current_user.full_name
+    duplicate.resolved_at = now
+    duplicate.resolution_note = (
+        f"Merged into incident {canonical.id} "
+        f"({canonical.title}) by {current_user.full_name}."
+    )
+    duplicate.duplicate_of_incident_id = canonical.id
+
+    db.add(
+        IncidentComment(
+            incident_id=canonical.id,
+            author_user_id=current_user.id,
+            author_name=current_user.full_name,
+            body=(
+                f"Merged duplicate incident {duplicate.id} "
+                f"(\"{duplicate.title}\") into this incident."
+            ),
+        )
+    )
+    db.add(
+        IncidentComment(
+            incident_id=duplicate.id,
+            author_user_id=current_user.id,
+            author_name=current_user.full_name,
+            body=(
+                f"Marked as a duplicate of incident {canonical.id} "
+                f"(\"{canonical.title}\") and resolved."
+            ),
+        )
+    )
+    db.commit()
+    db.refresh(canonical)
+
+    return _attach_assignee_name(db, canonical)
+
+
+@app.get(
+    "/incidents/{incident_id}/post-incident-reviews",
+    response_model=list[PostIncidentReviewResponse],
+)
+def list_post_incident_reviews(
+    incident_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+) -> list[PostIncidentReview]:
+    incident = db.get(Incident, incident_id)
+
+    if incident is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Incident not found.",
+        )
+
+    return list(
+        db.scalars(
+            select(PostIncidentReview)
+            .where(PostIncidentReview.incident_id == incident_id)
+            .order_by(PostIncidentReview.created_at.desc())
+        ).all()
+    )
+
+
+@app.post(
+    "/incidents/{incident_id}/post-incident-review",
+    response_model=PostIncidentReviewResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def generate_incident_post_incident_review(
+    incident_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+    _rate_limit: None = Depends(BRIEFING_RATE_LIMIT),
+) -> PostIncidentReview:
+    incident = db.get(Incident, incident_id)
+
+    if incident is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Incident not found.",
+        )
+
+    if incident.status != "resolved":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Resolve the incident before generating a "
+                "post-incident review."
+            ),
+        )
+
+    comments = list(
+        db.scalars(
+            select(IncidentComment)
+            .where(IncidentComment.incident_id == incident_id)
+            .order_by(IncidentComment.created_at.asc())
+        ).all()
+    )
+    reviews = list(
+        db.scalars(
+            select(IncidentReview)
+            .where(IncidentReview.incident_id == incident_id)
+            .order_by(IncidentReview.created_at.asc())
+        ).all()
+    )
+
+    incident_context = "\n".join(
+        [
+            f"Incident ID: {incident.id}",
+            f"Title: {incident.title}",
+            f"Service: {incident.service_name}",
+            f"Description: {incident.description}",
+            f"Predicted category: {incident.predicted_category}",
+            f"Predicted severity: {incident.predicted_severity}",
+            f"Status: {incident.status}",
+            f"Created at: {incident.created_at}",
+            f"Resolved at: {incident.resolved_at}",
+            f"Resolved by: {incident.resolved_by}",
+            f"Resolution note: {incident.resolution_note}",
+            "Engineer reviews:",
+            *(
+                [
+                    f"- {review.decision}: {review.review_note or 'no note'}"
+                    for review in reviews
+                ]
+                or ["- No saved reviews."]
+            ),
+            "Timeline comments:",
+            *(
+                [
+                    f"- {comment.author_name}: {comment.body}"
+                    for comment in comments
+                ]
+                or ["- No comments."]
+            ),
+        ]
+    )
+
+    started_at = perf_counter()
+
+    try:
+        result = generate_post_incident_review(incident_context)
+    except ValueError as error:
+        db.add(
+            LLMGenerationLog(
+                incident_id=incident.id,
+                model_name=os.getenv(
+                    "GEMINI_MODEL",
+                    "gemini-3.5-flash",
+                ),
+                grounding_status=None,
+                status="error",
+                latency_ms=round(
+                    (perf_counter() - started_at) * 1000,
+                    2,
+                ),
+                error_message=str(error),
+            )
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(error),
+        ) from error
+
+    review = PostIncidentReview(
+        incident_id=incident.id,
+        content=str(result["content"]),
+        model_name=str(result["model_name"]),
+        generated_by=current_user.full_name,
+        grounding_status="unverified",
+    )
+    db.add(review)
+    db.add(
+        LLMGenerationLog(
+            incident_id=incident.id,
+            model_name=str(result["model_name"]),
+            grounding_status="unverified",
+            status="success",
+            latency_ms=round(
+                (perf_counter() - started_at) * 1000,
+                2,
+            ),
+            prompt_token_count=result.get("prompt_token_count"),
+            response_token_count=result.get("response_token_count"),
+        )
+    )
+    db.commit()
+    db.refresh(review)
+
+    return review
 
 
 @app.post(
@@ -2092,6 +2824,31 @@ def list_engineer_notifications(
     ).limit(limit)
 
     return list(db.scalars(statement).all())
+
+@app.patch(
+    "/engineer-notifications/read-all",
+)
+def mark_all_engineer_notifications_as_read(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+) -> dict[str, int]:
+    notifications = list(
+        db.scalars(
+            select(EngineerNotification).where(
+                EngineerNotification.status == "pending"
+            )
+        ).all()
+    )
+    now = datetime.now(timezone.utc)
+
+    for notification in notifications:
+        notification.status = "read"
+        notification.read_at = now
+
+    db.commit()
+
+    return {"marked_read": len(notifications)}
+
 
 @app.patch(
     "/engineer-notifications/{notification_id}/read",

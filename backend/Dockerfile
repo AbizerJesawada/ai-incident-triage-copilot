@@ -15,6 +15,9 @@ COPY training ./training
 COPY artifacts ./artifacts
 COPY tests ./tests
 COPY scripts ./scripts
+COPY migrations ./migrations
+COPY alembic ./alembic
+COPY alembic.ini ./alembic.ini
 
 EXPOSE 8000
 

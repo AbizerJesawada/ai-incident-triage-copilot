@@ -1692,3 +1692,198 @@ tbody tr:focus-visible {
     justify-content: space-between;
   }
 }
+
+/* Workflow additions: assignment, notes, duplicates, PIR, reliability. */
+
+.assignee-select {
+  width: 100%;
+  min-width: 140px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+
+.comments-panel,
+.reliability-section {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 18px;
+}
+
+.comments-panel h4,
+.reliability-section h3 {
+  margin: 0 0 10px;
+}
+
+.comment-list,
+.duplicate-list,
+.oncall-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.comment-list li {
+  border-left: 3px solid var(--teal);
+  padding: 4px 0 4px 10px;
+}
+
+.comment-list li div,
+.duplicate-list li,
+.oncall-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.comment-list li div span,
+.duplicate-list li div span,
+.oncall-list li div span {
+  display: block;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.comment-list li p {
+  margin: 6px 0 0;
+}
+
+.comment-form {
+  display: grid;
+  gap: 8px;
+}
+
+.comment-form textarea {
+  min-height: 70px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px;
+  font: inherit;
+}
+
+.duplicates-section .duplicate-list li {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 10px;
+}
+
+.pir-history ul {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.pir-history summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.reliability-section {
+  margin: 20px 0;
+}
+
+.burn-table {
+  display: grid;
+  gap: 2px;
+  margin: 12px 0 18px;
+  overflow-x: auto;
+}
+
+.burn-row {
+  display: grid;
+  grid-template-columns:
+    minmax(140px, 2fr) repeat(3, 70px) minmax(120px, 1fr);
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: #f7fafb;
+  font-size: 0.9rem;
+}
+
+.burn-row span {
+  min-width: 0;
+}
+
+.burn-header {
+  background: var(--navy);
+  color: #fff;
+  font-weight: 600;
+}
+
+.burn-critical {
+  border-left: 4px solid var(--red);
+}
+
+.burn-warning {
+  border-left: 4px solid var(--orange);
+}
+
+.burn-healthy {
+  border-left: 4px solid var(--green);
+}
+
+.burn-row em {
+  color: var(--muted);
+  font-style: normal;
+  font-size: 0.78rem;
+  text-transform: uppercase;
+}
+
+.oncall-panel {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+
+.oncall-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  align-items: end;
+  margin-bottom: 14px;
+}
+
+.oncall-form label {
+  display: grid;
+  gap: 5px;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.oncall-form input,
+.oncall-form select {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 7px 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+
+.oncall-list li {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 8px;
+}
+
+@media (max-width: 760px) {
+  .burn-row {
+    grid-template-columns:
+      minmax(120px, 2fr) repeat(2, 56px) minmax(90px, 1fr);
+  }
+
+  .burn-row span:nth-child(5) {
+    grid-column: 1 / -1;
+    color: var(--muted);
+  }
+}

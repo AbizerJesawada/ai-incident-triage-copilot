@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     container_name: incident-copilot-postgres
     restart: unless-stopped
     env_file:

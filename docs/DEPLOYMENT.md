@@ -1,0 +1,173 @@
+# Production deployment runbook
+
+This project is a portfolio-grade incident copilot. The steps below make the
+deployment safe and repeatable, but the classifier still needs real,
+anonymized training data before its predictions should be trusted for anything
+beyond decision support.
+
+## 1. Prerequisites
+
+- A container host (Render, Fly.io, ECS, Kubernetes, or a VM) for the backend.
+- Managed PostgreSQL 16 with the `vector` extension available. The Compose
+  stack uses `pgvector/pgvector:pg16`.
+- A Redis instance if you run more than one backend replica. A single replica
+  can keep the in-process rate limiter.
+- A strong `JWT_SECRET_KEY`, `GEMINI_API_KEY` (optional), and Slack credentials
+  (optional).
+- The frontend built from `frontend/` and hosted as static files.
+
+## 2. Required environment
+
+| Variable | Production requirement |
+|---|---|
+| `APP_ENV` | Set to `production`. Startup fails on a weak/default `JWT_SECRET_KEY`. |
+| `DATABASE_URL` | Managed PostgreSQL URL. Prefer TLS (`sslmode=require`). |
+| `JWT_SECRET_KEY` | At least 32 random bytes, stored in the host secret manager. |
+| `FRONTEND_ORIGINS` | Exact HTTPS origin(s) of the frontend. |
+| `RATE_LIMIT_REDIS_URL` | Required when running multiple replicas. |
+| `TRUST_PROXY_HEADERS` | `true` only behind a proxy you control, otherwise `false`. |
+| `SEMANTIC_SEARCH_ENABLED` | `true` only when pgvector and embeddings are configured. |
+| `SLO_BUDGET_PERCENT` | Error-budget percentage used by the burn-rate report. |
+| `SEVERITY_CALIBRATION_PATH` | Optional path to a reviewed calibration file. |
+
+Never commit `.env`. Put secrets in the platform's secret store and rotate any
+credential that has ever appeared in logs, screenshots, or chat.
+
+## 3. Database migrations
+
+New deployments:
+
+```bash
+alembic upgrade head
+```
+
+The baseline revision creates the complete schema from the SQLAlchemy metadata.
+Revision `0002_workflow_search` adds search indexes, assignment/comment/PIR/
+on-call tables, and the optional `incident_embeddings` table.
+
+Databases created earlier with the numbered SQL files:
+
+```bash
+alembic stamp head
+```
+
+Run `alembic stamp head` exactly once on databases that already contain the
+current tables. Do not run both `stamp head` and the numbered SQL files on a
+fresh database; use Alembic.
+
+Migration checklist:
+
+1. Take a database snapshot.
+2. Run `alembic upgrade head` in a one-off task, before the new web process
+   starts.
+3. Confirm `alembic_version.version_num`.
+4. Confirm the API `/ready` endpoint reports `database.ok = true`.
+5. Roll back the application image if a migration succeeds but the new code
+   misbehaves; the migrations are additive and keep old columns.
+
+`0002_workflow_search` enables the `vector` extension inside a `DO` block and
+falls back to TF-IDF when the extension or embeddings are unavailable. The API
+starts regardless.
+
+## 4. Multi-replica rate limiting
+
+The default limiter is per process. With more than one replica, set:
+
+```env
+RATE_LIMIT_REDIS_URL=redis://:password@redis-host:6379/0
+RATE_LIMIT_REDIS_PREFIX=incident-copilot:ratelimit
+```
+
+If Redis is unreachable, the limiter degrades to the in-process store instead of
+failing requests. Monitor `/ready`:
+
+```json
+{
+  "checks": {
+    "rate_limiter": {
+      "backend": "redis",
+      "healthy": true,
+      "enabled": true
+    }
+  }
+}
+```
+
+Do not enable `TRUST_PROXY_HEADERS` unless every request reaches the app through
+a proxy that overwrites `X-Forwarded-For`. Otherwise clients can spoof their
+address and bypass per-client limits.
+
+## 5. Semantic retrieval
+
+1. Use a PostgreSQL image with pgvector.
+2. Set `GEMINI_API_KEY` and `SEMANTIC_SEARCH_ENABLED=true`.
+3. Check `/semantic-search/status` and `embedded_incidents`.
+4. Re-index resolved incidents by resolving them through the API; each verified
+   resolution is embedded after commit.
+
+Without pgvector, embeddings, or a key, `/incidents/{id}/similar` transparently
+uses the deterministic TF-IDF path. This is expected, not an outage.
+
+## 6. Model and calibration artifacts
+
+Mount or bake the trained artifacts into the container:
+
+```text
+/app/artifacts/incident_classifier.joblib
+/app/artifacts/incident_classifier_metadata.json
+/app/artifacts/severity_calibration.json   # optional
+```
+
+Train and calibrate only from data you are allowed to use:
+
+```bash
+python training/export_feedback_training_data.py
+python training/train_incident_classifier.py
+python training/evaluate_incident_classifier.py
+python training/calibrate_severity_thresholds.py
+```
+
+The repository ships a synthetic demo model. Real anonymized,
+engineer-confirmed incidents are an operational input that cannot be generated
+by the codebase. Document the dataset source, retention policy, and access
+controls before importing it.
+
+## 7. Compose production overlay
+
+`docker-compose.prod.yml` adds Redis, binds published ports to loopback, and
+sets `APP_ENV=production`:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+```
+
+Put a TLS-terminating reverse proxy or platform router in front of the backend.
+Do not expose PostgreSQL or Redis publicly.
+
+## 8. Observability and verification
+
+- `GET /health` — process liveness.
+- `GET /ready` — database, model artifact, rate limiter, briefing, and Slack
+  configuration.
+- `GET /semantic-search/status` — pgvector availability and embedding count.
+- `GET /llm-generation-summary` — LLM usage and grounding quality.
+- `GET /analytics/sla-burn` — per-service SLO burn and on-call owner.
+
+Smoke test after each deploy:
+
+```bash
+curl -fsS https://your-api.example.com/health
+curl -fsS https://your-api.example.com/ready
+```
+
+Then sign in, open an incident, generate a briefing, and confirm the
+`grounding_status` badge is `verified` for evidence that exists in the database.
+
+## 9. Operational limits
+
+- The copilot never resolves, deploys, rolls back, or pages automatically.
+- PIRs and briefings require an engineer to review them before sharing.
+- The classifier is trained on synthetic demo data; severity accuracy is low.
+- Duplicate merge resolves the duplicate and links it to the canonical
+  incident. It does not delete history.
+- Slack acknowledgements and alerts are best-effort and audited in the database.

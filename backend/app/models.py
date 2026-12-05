@@ -66,6 +66,18 @@ class Incident(Base):
     SQLAlchemyUUID(as_uuid=True),
     nullable=True,
     )
+    assigned_to_user_id: Mapped[UUID | None] = mapped_column(
+        SQLAlchemyUUID(as_uuid=True),
+        ForeignKey("users.id"),
+        nullable=True,
+        index=True,
+    )
+    duplicate_of_incident_id: Mapped[UUID | None] = mapped_column(
+        SQLAlchemyUUID(as_uuid=True),
+        ForeignKey("incidents.id"),
+        nullable=True,
+        index=True,
+    )
     predicted_category: Mapped[str | None] = mapped_column(
         String(50),
         nullable=True,
@@ -347,6 +359,96 @@ class IncidentReview(Base):
     actual_severity: Mapped[str | None] = mapped_column(
         String(20),
         nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+
+class IncidentComment(Base):
+    """A timeline note written by an engineer or the reporting user."""
+
+    __tablename__ = "incident_comments"
+
+    id: Mapped[UUID] = mapped_column(
+        SQLAlchemyUUID(as_uuid=True),
+        primary_key=True,
+        default=uuid4,
+    )
+    incident_id: Mapped[UUID] = mapped_column(
+        SQLAlchemyUUID(as_uuid=True),
+        ForeignKey("incidents.id", ondelete="CASCADE"),
+        index=True,
+    )
+    author_user_id: Mapped[UUID] = mapped_column(
+        SQLAlchemyUUID(as_uuid=True),
+        ForeignKey("users.id"),
+    )
+    author_name: Mapped[str] = mapped_column(String(100))
+    body: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        index=True,
+    )
+
+
+class PostIncidentReview(Base):
+    """A generated, human-reviewable post-incident review."""
+
+    __tablename__ = "post_incident_reviews"
+
+    id: Mapped[UUID] = mapped_column(
+        SQLAlchemyUUID(as_uuid=True),
+        primary_key=True,
+        default=uuid4,
+    )
+    incident_id: Mapped[UUID] = mapped_column(
+        SQLAlchemyUUID(as_uuid=True),
+        ForeignKey("incidents.id", ondelete="CASCADE"),
+        index=True,
+    )
+    content: Mapped[str] = mapped_column(Text)
+    model_name: Mapped[str] = mapped_column(String(100))
+    generated_by: Mapped[str] = mapped_column(String(100))
+    grounding_status: Mapped[str] = mapped_column(
+        String(30),
+        default="verified",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        index=True,
+    )
+
+
+class OnCallSchedule(Base):
+    """A service on-call window for one engineer."""
+
+    __tablename__ = "on_call_schedules"
+
+    id: Mapped[UUID] = mapped_column(
+        SQLAlchemyUUID(as_uuid=True),
+        primary_key=True,
+        default=uuid4,
+    )
+    service_name: Mapped[str] = mapped_column(
+        String(100),
+        index=True,
+    )
+    engineer_user_id: Mapped[UUID] = mapped_column(
+        SQLAlchemyUUID(as_uuid=True),
+        ForeignKey("users.id"),
+    )
+    engineer_name: Mapped[str] = mapped_column(String(100))
+    starts_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        index=True,
+    )
+    ends_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        index=True,
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

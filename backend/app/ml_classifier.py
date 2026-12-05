@@ -5,6 +5,8 @@ from pathlib import Path
 
 import joblib
 
+from app.severity_calibration import cost_sensitive_prediction
+
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 
@@ -70,18 +72,27 @@ def predict_incident(
     severity_model = models["severity_model"]
 
     category_prediction = category_model.predict([incident_text])[0]
-    severity_prediction = severity_model.predict([incident_text])[0]
+    severity_probabilities = severity_model.predict_proba(
+        [incident_text]
+    )[0]
+    calibrated_severity = cost_sensitive_prediction(
+        classes=[str(label) for label in severity_model.classes_],
+        probabilities=[
+            float(probability)
+            for probability in severity_probabilities
+        ],
+    )
 
     category_confidence = float(
         category_model.predict_proba([incident_text]).max()
     )
     severity_confidence = float(
-        severity_model.predict_proba([incident_text]).max()
+        calibrated_severity["confidence"]
     )
 
     return {
         "predicted_category": category_prediction,
-        "predicted_severity": severity_prediction,
+        "predicted_severity": calibrated_severity["severity"],
         "category_confidence": round(category_confidence, 4),
         "severity_confidence": round(severity_confidence, 4),
     }

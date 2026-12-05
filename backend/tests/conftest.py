@@ -10,6 +10,10 @@ import os
 # limiting is an operational guard, not part of these assertions.
 os.environ.setdefault("RATE_LIMIT_ENABLED", "false")
 
+# Semantic search calls a live embedding API when a key is present. Tests use
+# deterministic TF-IDF unless PGVECTOR_TEST_ENABLED=1 is set explicitly.
+os.environ.setdefault("SEMANTIC_SEARCH_ENABLED", "false")
+
 from app import models  # noqa: E402,F401
 from app.database import Base, engine  # noqa: E402
 

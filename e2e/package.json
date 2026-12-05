@@ -1,0 +1,11 @@
+{
+  "name": "incident-copilot-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node feature_flows.js"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.49.0"
+  }
+}

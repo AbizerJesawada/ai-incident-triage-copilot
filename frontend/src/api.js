@@ -52,6 +52,10 @@ async function request(path, options = {}) {
     throw new Error(message);
   }
 
+  if (response.status === 204) {
+    return null;
+  }
+
   return response.json();
 }
 
@@ -143,6 +147,92 @@ export function markEngineerNotificationRead(notificationId) {
     `/engineer-notifications/${notificationId}/read`,
     { method: "PATCH" },
   );
+}
+
+export function markAllEngineerNotificationsRead() {
+  return request("/engineer-notifications/read-all", {
+    method: "PATCH",
+  });
+}
+
+export function getEngineers() {
+  return request("/engineers");
+}
+
+export function assignIncident(incidentId, assignedToUserId) {
+  return request(`/incidents/${incidentId}/assignee`, {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      assigned_to_user_id: assignedToUserId,
+    }),
+  });
+}
+
+export function getIncidentComments(incidentId) {
+  return request(`/incidents/${incidentId}/comments`);
+}
+
+export function addIncidentComment(incidentId, body) {
+  return request(`/incidents/${incidentId}/comments`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ body }),
+  });
+}
+
+export function getDuplicateCandidates(incidentId) {
+  return request(`/incidents/${incidentId}/duplicates`);
+}
+
+export function mergeDuplicateIncident(incidentId, duplicateIncidentId) {
+  return request(`/incidents/${incidentId}/merge`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      duplicate_incident_id: duplicateIncidentId,
+    }),
+  });
+}
+
+export function getPostIncidentReviews(incidentId) {
+  return request(`/incidents/${incidentId}/post-incident-reviews`);
+}
+
+export function generatePostIncidentReview(incidentId) {
+  return request(`/incidents/${incidentId}/post-incident-review`, {
+    method: "POST",
+  });
+}
+
+export function getSlaBurnRate(windowHours = 24) {
+  return request(`/analytics/sla-burn?window_hours=${windowHours}`);
+}
+
+export function getOnCallSchedules() {
+  return request("/on-call");
+}
+
+export function createOnCallSchedule(data) {
+  return request("/on-call", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(data),
+  });
+}
+
+export function deleteOnCallSchedule(scheduleId) {
+  return request(`/on-call/${scheduleId}`, {
+    method: "DELETE",
+  });
 }
 
 export function getIncidentBriefingHistory(incidentId) {

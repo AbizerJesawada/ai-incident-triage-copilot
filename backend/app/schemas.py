@@ -73,6 +73,9 @@ class IncidentResponse(BaseModel):
     status: IncidentStatus
     source: str
     reported_by_user_id: UUID | None
+    assigned_to_user_id: UUID | None = None
+    assigned_to_name: str | None = None
+    duplicate_of_incident_id: UUID | None = None
     predicted_category: str | None
     predicted_severity: Severity | None
     category_confidence: float | None
@@ -170,6 +173,94 @@ class PaginatedIncidentsResponse(BaseModel):
     limit: int
     offset: int
     services: list[str]
+
+class EngineerOptionResponse(BaseModel):
+    id: UUID
+    full_name: str
+    email: str
+
+
+class IncidentAssigneeUpdate(BaseModel):
+    assigned_to_user_id: UUID | None = None
+
+
+class IncidentCommentCreate(BaseModel):
+    body: str = Field(min_length=2, max_length=4000)
+
+
+class IncidentCommentResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    incident_id: UUID
+    author_user_id: UUID
+    author_name: str
+    body: str
+    created_at: datetime
+
+
+class DuplicateCandidateResponse(BaseModel):
+    id: UUID
+    title: str
+    service_name: str
+    status: IncidentStatus
+    similarity_score: float
+    created_at: datetime
+
+
+class IncidentMergeRequest(BaseModel):
+    duplicate_incident_id: UUID
+
+
+class PostIncidentReviewResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    incident_id: UUID
+    content: str
+    model_name: str
+    generated_by: str
+    grounding_status: str
+    created_at: datetime
+
+
+class OnCallScheduleCreate(BaseModel):
+    service_name: str = Field(min_length=2, max_length=100)
+    engineer_user_id: UUID
+    starts_at: datetime
+    ends_at: datetime
+
+
+class OnCallScheduleResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    service_name: str
+    engineer_user_id: UUID
+    engineer_name: str
+    starts_at: datetime
+    ends_at: datetime
+    created_at: datetime
+
+
+class SloBurnServiceResponse(BaseModel):
+    service_name: str
+    open_incidents: int
+    breached: int
+    at_risk: int
+    on_track: int
+    breach_ratio: float
+    burn_rate: float
+    status: Literal["healthy", "warning", "critical"]
+    current_on_call: str | None
+
+
+class SloBurnResponse(BaseModel):
+    window_hours: int
+    budget_percent: float
+    generated_at: datetime
+    services: list[SloBurnServiceResponse]
+
 
 class IncidentResolutionCreate(BaseModel):
     resolution_note: str = Field(min_length=10, max_length=4000)

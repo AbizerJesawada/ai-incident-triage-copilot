@@ -23,6 +23,10 @@ node_modules/
 dist/
 .vite/
 
+# Browser E2E output
+e2e/artifacts/
+e2e/*.log
+
 # Local databases and logs
 *.db
 *.sqlite3

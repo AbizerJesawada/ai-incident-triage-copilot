@@ -1,26 +1,39 @@
 import { useEffect, useRef, useState } from "react";
 import "./App.css";
 import {
+  addIncidentComment,
+  assignIncident,
   clearAccessToken,
   createIncident,
+  createOnCallSchedule,
+  deleteOnCallSchedule,
+  generatePostIncidentReview,
   getAccessToken,
   getCorrelationTimeline,
   getCurrentUser,
+  getDuplicateCandidates,
   getEngineerNotifications,
+  getEngineers,
   getFixMemory,
   getFixMemoryInsights,
   getIncident,
   getIncidentBriefing,
   getIncidentBriefingHistory,
+  getIncidentComments,
   getIncidentReviews,
   getIncidents,
   getIncidentAnalytics,
+  getOnCallSchedules,
+  getPostIncidentReviews,
   getRecommendations,
   getResolutionHistory,
   getReviewQueue,
   getSimilarIncidents,
+  getSlaBurnRate,
   loginUser,
+  markAllEngineerNotificationsRead,
   markEngineerNotificationRead,
+  mergeDuplicateIncident,
   recordFixMemoryReuse,
   registerUser,
   resolveIncident,
@@ -218,6 +231,42 @@ function App() {
     null,
   );
   const notificationCenterRef = useRef(null);
+
+  const [engineers, setEngineers] = useState([]);
+  const [assignmentState, setAssignmentState] = useState("idle");
+  const [assignmentError, setAssignmentError] = useState("");
+
+  const [comments, setComments] = useState([]);
+  const [commentsState, setCommentsState] = useState("idle");
+  const [commentsError, setCommentsError] = useState("");
+  const [commentText, setCommentText] = useState("");
+  const [commentSubmitState, setCommentSubmitState] = useState("idle");
+  const [commentSubmitError, setCommentSubmitError] = useState("");
+
+  const [duplicates, setDuplicates] = useState([]);
+  const [duplicatesState, setDuplicatesState] = useState("idle");
+  const [duplicatesError, setDuplicatesError] = useState("");
+  const [mergeState, setMergeState] = useState("idle");
+  const [mergeError, setMergeError] = useState("");
+
+  const [pirHistory, setPirHistory] = useState([]);
+  const [pirState, setPirState] = useState("idle");
+  const [pirError, setPirError] = useState("");
+
+  const [burnRate, setBurnRate] = useState(null);
+  const [burnState, setBurnState] = useState("idle");
+  const [burnError, setBurnError] = useState("");
+  const [onCallSchedules, setOnCallSchedules] = useState([]);
+  const [onCallState, setOnCallState] = useState("idle");
+  const [onCallError, setOnCallError] = useState("");
+  const [onCallForm, setOnCallForm] = useState({
+    service_name: "",
+    engineer_user_id: "",
+    starts_at: "",
+    ends_at: "",
+  });
+  const [onCallSubmitState, setOnCallSubmitState] = useState("idle");
+  const [onCallSubmitError, setOnCallSubmitError] = useState("");
 
   const isEngineer = currentUser?.role === "engineer";
   const unreadNotificationCount = notifications.filter(
@@ -608,11 +657,7 @@ function App() {
     setNotificationsError("");
 
     try {
-      await Promise.all(
-        unread.map((notification) => {
-          return markEngineerNotificationRead(notification.id);
-        }),
-      );
+      await markAllEngineerNotificationsRead();
       setNotifications((currentNotifications) => {
         return currentNotifications.map((notification) => {
           return notification.status === "pending"
@@ -953,7 +998,24 @@ function App() {
     setReviewForm(initialReviewForm);
     setReviewState("idle");
     setReviewError("");
+    setComments([]);
+    setCommentsState("idle");
+    setCommentsError("");
+    setCommentText("");
+    setCommentSubmitState("idle");
+    setCommentSubmitError("");
+    setDuplicates([]);
+    setDuplicatesState("idle");
+    setDuplicatesError("");
+    setMergeState("idle");
+    setMergeError("");
+    setPirHistory([]);
+    setPirState("idle");
+    setPirError("");
+    setAssignmentState("idle");
+    setAssignmentError("");
     setDetailsState("loading");
+    loadComments(incident.id);
 
     if (!isEngineer) {
       setSimilarIncidents([]);
@@ -964,12 +1026,18 @@ function App() {
       return;
     }
 
+    loadEngineers();
+    loadDuplicateCandidates(incident.id);
+    loadPirHistory(incident.id);
+
     try {
       const [
+        freshIncident,
         similar,
         correlationTimeline,
         remediationRecommendations,
       ] = await Promise.all([
+        getIncident(incident.id),
         getSimilarIncidents(incident.id),
         getCorrelationTimeline(incident.id),
         getRecommendations(incident.id),
@@ -979,6 +1047,7 @@ function App() {
         return;
       }
 
+      setSelectedIncident(freshIncident);
       setSimilarIncidents(similar);
       setCorrelations(correlationTimeline);
       setRecommendations(remediationRecommendations);
@@ -1042,6 +1111,324 @@ function App() {
     }
   }
 
+  async function loadEngineers() {
+    try {
+      setEngineers(await getEngineers());
+    } catch {
+      setEngineers([]);
+    }
+  }
+
+  async function loadComments(incidentId) {
+    setCommentsState("loading");
+    setCommentsError("");
+
+    try {
+      const rows = await getIncidentComments(incidentId);
+
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
+      setComments(rows);
+      setCommentsState("ready");
+    } catch (error) {
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
+      setCommentsError(error.message);
+      setCommentsState("error");
+    }
+  }
+
+  async function submitComment(event) {
+    event.preventDefault();
+
+    if (!selectedIncident || !commentText.trim()) {
+      return;
+    }
+
+    const incidentId = selectedIncident.id;
+
+    setCommentSubmitState("submitting");
+    setCommentSubmitError("");
+
+    try {
+      const comment = await addIncidentComment(
+        incidentId,
+        commentText.trim(),
+      );
+
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
+      setComments((currentComments) => [
+        ...currentComments,
+        comment,
+      ]);
+      setCommentText("");
+      setCommentSubmitState("success");
+    } catch (error) {
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
+      setCommentSubmitError(error.message);
+      setCommentSubmitState("error");
+    }
+  }
+
+  async function changeAssignee(event) {
+    if (!selectedIncident) {
+      return;
+    }
+
+    const incidentId = selectedIncident.id;
+    const assigneeId = event.target.value;
+
+    setAssignmentState("saving");
+    setAssignmentError("");
+
+    try {
+      const updated = await assignIncident(
+        incidentId,
+        assigneeId || null,
+      );
+
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
+      setSelectedIncident(updated);
+      setIncidents((currentIncidents) => {
+        return currentIncidents.map((incident) => {
+          return incident.id === updated.id
+            ? {
+              ...incident,
+              assigned_to_user_id: updated.assigned_to_user_id,
+              assigned_to_name: updated.assigned_to_name,
+            }
+            : incident;
+        });
+      });
+      setAssignmentState("ready");
+    } catch (error) {
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
+      setAssignmentError(error.message);
+      setAssignmentState("error");
+    }
+  }
+
+  async function loadDuplicateCandidates(incidentId) {
+    setDuplicatesState("loading");
+    setDuplicatesError("");
+
+    try {
+      const rows = await getDuplicateCandidates(incidentId);
+
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
+      setDuplicates(rows);
+      setDuplicatesState("ready");
+    } catch (error) {
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
+      setDuplicatesError(error.message);
+      setDuplicatesState("error");
+    }
+  }
+
+  async function mergeDuplicate(candidate) {
+    if (!selectedIncident) {
+      return;
+    }
+
+    const incidentId = selectedIncident.id;
+
+    setMergeState(candidate.id);
+    setMergeError("");
+
+    try {
+      const canonical = await mergeDuplicateIncident(
+        incidentId,
+        candidate.id,
+      );
+
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
+      setSelectedIncident(canonical);
+      setDuplicates((currentDuplicates) => {
+        return currentDuplicates.filter((row) => {
+          return row.id !== candidate.id;
+        });
+      });
+      loadIncidents();
+      loadComments(incidentId);
+      setMergeState("success");
+    } catch (error) {
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
+      setMergeError(error.message);
+      setMergeState("error");
+    }
+  }
+
+  async function loadPirHistory(incidentId) {
+    setPirState("loading");
+    setPirError("");
+
+    try {
+      const rows = await getPostIncidentReviews(incidentId);
+
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
+      setPirHistory(rows);
+      setPirState("ready");
+    } catch (error) {
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
+      setPirError(error.message);
+      setPirState("error");
+    }
+  }
+
+  async function generatePir() {
+    if (!selectedIncident) {
+      return;
+    }
+
+    const incidentId = selectedIncident.id;
+
+    setPirState("generating");
+    setPirError("");
+
+    try {
+      const review = await generatePostIncidentReview(incidentId);
+
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
+      setPirHistory((currentReviews) => [
+        review,
+        ...currentReviews,
+      ]);
+      setPirState("ready");
+    } catch (error) {
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
+      setPirError(error.message);
+      setPirState("error");
+    }
+  }
+
+  async function loadBurnRate() {
+    setBurnState("loading");
+    setBurnError("");
+
+    try {
+      setBurnRate(await getSlaBurnRate(24));
+      setBurnState("ready");
+    } catch (error) {
+      setBurnError(error.message);
+      setBurnState("error");
+    }
+  }
+
+  async function loadOnCallSchedules() {
+    setOnCallState("loading");
+    setOnCallError("");
+
+    try {
+      setOnCallSchedules(await getOnCallSchedules());
+      setOnCallState("ready");
+    } catch (error) {
+      setOnCallError(error.message);
+      setOnCallState("error");
+    }
+  }
+
+  function updateOnCallField(event) {
+    const { name, value } = event.target;
+
+    setOnCallForm((currentForm) => ({
+      ...currentForm,
+      [name]: value,
+    }));
+  }
+
+  async function submitOnCallSchedule(event) {
+    event.preventDefault();
+
+    if (
+      !onCallForm.service_name.trim()
+      || !onCallForm.engineer_user_id
+      || !onCallForm.starts_at
+      || !onCallForm.ends_at
+    ) {
+      return;
+    }
+
+    setOnCallSubmitState("submitting");
+    setOnCallSubmitError("");
+
+    try {
+      await createOnCallSchedule({
+        service_name: onCallForm.service_name.trim(),
+        engineer_user_id: onCallForm.engineer_user_id,
+        starts_at: new Date(onCallForm.starts_at).toISOString(),
+        ends_at: new Date(onCallForm.ends_at).toISOString(),
+      });
+      setOnCallForm({
+        service_name: "",
+        engineer_user_id: "",
+        starts_at: "",
+        ends_at: "",
+      });
+      setOnCallSubmitState("success");
+      loadOnCallSchedules();
+      loadBurnRate();
+    } catch (error) {
+      setOnCallSubmitError(error.message);
+      setOnCallSubmitState("error");
+    }
+  }
+
+  async function removeOnCallSchedule(scheduleId) {
+    setOnCallError("");
+
+    try {
+      await deleteOnCallSchedule(scheduleId);
+      setOnCallSchedules((currentSchedules) => {
+        return currentSchedules.filter((schedule) => {
+          return schedule.id !== scheduleId;
+        });
+      });
+      loadBurnRate();
+    } catch (error) {
+      setOnCallError(error.message);
+    }
+  }
+
   async function submitResolution(event) {
     event.preventDefault();
 
@@ -1097,6 +1484,9 @@ function App() {
       loadFixMemoryInsights();
       loadReviewQueue();
       loadNotifications();
+      loadEngineers();
+      loadBurnRate();
+      loadOnCallSchedules();
     }
   }
 
@@ -1709,6 +2099,207 @@ function App() {
           )}
 
           {isEngineer && (
+            <section className="reliability-section">
+              <div className="analytics-heading">
+                <div>
+                  <p className="eyebrow">Reliability</p>
+                  <h3>SLO burn rate and on-call</h3>
+                </div>
+
+                <button
+                  className="secondary-button"
+                  type="button"
+                  onClick={() => {
+                    loadBurnRate();
+                    loadOnCallSchedules();
+                  }}
+                >
+                  Refresh reliability
+                </button>
+              </div>
+
+              {burnState === "loading" && (
+                <p className="state-message">
+                  Loading burn rate...
+                </p>
+              )}
+
+              {burnState === "error" && (
+                <p className="error-message">{burnError}</p>
+              )}
+
+              {burnState === "ready" && burnRate && (
+                <>
+                  <p className="empty-note">
+                    24-hour window · {burnRate.budget_percent}% error
+                    budget
+                  </p>
+
+                  {burnRate.services.length === 0 ? (
+                    <p className="empty-note">
+                      No active incidents in the last 24 hours.
+                    </p>
+                  ) : (
+                    <div className="burn-table">
+                      <div className="burn-row burn-header">
+                        <span>Service</span>
+                        <span>Open</span>
+                        <span>Breached</span>
+                        <span>Burn</span>
+                        <span>On-call</span>
+                      </div>
+                      {burnRate.services.map((service) => (
+                        <div
+                          className={
+                            "burn-row burn-" + service.status
+                          }
+                          key={service.service_name}
+                        >
+                          <span>{service.service_name}</span>
+                          <span>{service.open_incidents}</span>
+                          <span>{service.breached}</span>
+                          <span>
+                            {service.burn_rate}x{" "}
+                            <em>{service.status}</em>
+                          </span>
+                          <span>
+                            {service.current_on_call
+                              || "Unassigned"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+
+              <div className="oncall-panel">
+                <h4>On-call schedule</h4>
+
+                <form
+                  className="oncall-form"
+                  onSubmit={submitOnCallSchedule}
+                >
+                  <label htmlFor="oncall_service">
+                    Service
+                    <input
+                      id="oncall_service"
+                      name="service_name"
+                      type="text"
+                      value={onCallForm.service_name}
+                      onChange={updateOnCallField}
+                      placeholder="payment-api"
+                      required
+                    />
+                  </label>
+
+                  <label htmlFor="oncall_engineer">
+                    Engineer
+                    <select
+                      id="oncall_engineer"
+                      name="engineer_user_id"
+                      value={onCallForm.engineer_user_id}
+                      onChange={updateOnCallField}
+                      required
+                    >
+                      <option value="">Select engineer</option>
+                      {engineers.map((engineer) => (
+                        <option
+                          key={engineer.id}
+                          value={engineer.id}
+                        >
+                          {engineer.full_name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label htmlFor="oncall_start">
+                    Starts
+                    <input
+                      id="oncall_start"
+                      name="starts_at"
+                      type="datetime-local"
+                      value={onCallForm.starts_at}
+                      onChange={updateOnCallField}
+                      required
+                    />
+                  </label>
+
+                  <label htmlFor="oncall_end">
+                    Ends
+                    <input
+                      id="oncall_end"
+                      name="ends_at"
+                      type="datetime-local"
+                      value={onCallForm.ends_at}
+                      onChange={updateOnCallField}
+                      required
+                    />
+                  </label>
+
+                  <button
+                    className="primary-button"
+                    type="submit"
+                    disabled={
+                      onCallSubmitState === "submitting"
+                    }
+                  >
+                    {onCallSubmitState === "submitting"
+                      ? "Saving..."
+                      : "Add on-call window"}
+                  </button>
+                </form>
+
+                {onCallSubmitError && (
+                  <p className="error-message">
+                    {onCallSubmitError}
+                  </p>
+                )}
+
+                {onCallState === "error" && (
+                  <p className="error-message">{onCallError}</p>
+                )}
+
+                {onCallState === "ready"
+                  && onCallSchedules.length === 0 && (
+                  <p className="empty-note">
+                    No upcoming on-call windows.
+                  </p>
+                )}
+
+                {onCallSchedules.length > 0 && (
+                  <ul className="oncall-list">
+                    {onCallSchedules.map((schedule) => (
+                      <li key={schedule.id}>
+                        <div>
+                          <strong>{schedule.engineer_name}</strong>
+                          <span>
+                            {schedule.service_name}
+                            {" · "}
+                            {formatDate(schedule.starts_at)}
+                            {" → "}
+                            {formatDate(schedule.ends_at)}
+                          </span>
+                        </div>
+                        <button
+                          className="text-button"
+                          type="button"
+                          onClick={() => {
+                            removeOnCallSchedule(schedule.id);
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </section>
+          )}
+
+          {isEngineer && (
             <section className="review-queue-section">
               <div className="analytics-heading">
                 <div>
@@ -2133,6 +2724,38 @@ function App() {
                             || "Not available"}
                         </dd>
                       </div>
+                      {isEngineer && (
+                        <div>
+                          <dt>Assignee</dt>
+                          <dd>
+                            <select
+                              aria-label="Assign incident"
+                              className="assignee-select"
+                              value={
+                                selectedIncident.assigned_to_user_id
+                                || ""
+                              }
+                              onChange={changeAssignee}
+                              disabled={assignmentState === "saving"}
+                            >
+                              <option value="">Unassigned</option>
+                              {engineers.map((engineer) => (
+                                <option
+                                  key={engineer.id}
+                                  value={engineer.id}
+                                >
+                                  {engineer.full_name}
+                                </option>
+                              ))}
+                            </select>
+                            {assignmentError && (
+                              <span className="error-message">
+                                {assignmentError}
+                              </span>
+                            )}
+                          </dd>
+                        </div>
+                      )}
                     </dl>
 
                     <section
@@ -2183,6 +2806,82 @@ function App() {
                           </span>
                         </li>
                       </ol>
+                    </section>
+
+                    <section
+                      className="comments-panel"
+                      aria-label="Incident timeline notes"
+                    >
+                      <h4>Timeline notes</h4>
+
+                      {commentsState === "loading" && (
+                        <p className="empty-note">
+                          Loading notes...
+                        </p>
+                      )}
+
+                      {commentsState === "error" && (
+                        <p className="error-message">
+                          {commentsError}
+                        </p>
+                      )}
+
+                      {comments.length === 0
+                        && commentsState === "ready" && (
+                        <p className="empty-note">
+                          No timeline notes yet.
+                        </p>
+                      )}
+
+                      {comments.length > 0 && (
+                        <ul className="comment-list">
+                          {comments.map((comment) => (
+                            <li key={comment.id}>
+                              <div>
+                                <strong>{comment.author_name}</strong>
+                                <span>
+                                  {formatDate(comment.created_at)}
+                                </span>
+                              </div>
+                              <p>{comment.body}</p>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+
+                      <form
+                        className="comment-form"
+                        onSubmit={submitComment}
+                      >
+                        <label htmlFor="incident_comment">
+                          Add a note
+                        </label>
+                        <textarea
+                          id="incident_comment"
+                          value={commentText}
+                          onChange={(event) => {
+                            setCommentText(event.target.value);
+                          }}
+                          maxLength="4000"
+                          required
+                        />
+                        <button
+                          className="secondary-button"
+                          type="submit"
+                          disabled={
+                            commentSubmitState === "submitting"
+                          }
+                        >
+                          {commentSubmitState === "submitting"
+                            ? "Adding..."
+                            : "Add note"}
+                        </button>
+                        {commentSubmitError && (
+                          <p className="error-message">
+                            {commentSubmitError}
+                          </p>
+                        )}
+                      </form>
                     </section>
 
                     {isEngineer && (
@@ -2565,6 +3264,173 @@ function App() {
                                 ))}
                               </ul>
                             </div>
+                          )}
+                        </section>
+
+                        <section className="evidence-section pir-section">
+                          <div className="briefing-heading">
+                            <h4>Post-incident review</h4>
+                            {pirHistory.length > 0 && (
+                              <span className="review-count">
+                                {pirHistory.length} saved
+                              </span>
+                            )}
+                          </div>
+
+                          {selectedIncident.status !== "resolved" ? (
+                            <p className="empty-note">
+                              Resolve the incident before generating a
+                              post-incident review.
+                            </p>
+                          ) : (
+                            <>
+                              <p>
+                                Generate a structured review from the
+                                saved resolution, reviews, and timeline
+                                notes. An engineer must approve it before
+                                it is shared.
+                              </p>
+                              <button
+                                className="secondary-button"
+                                type="button"
+                                onClick={generatePir}
+                                disabled={pirState === "generating"}
+                              >
+                                {pirState === "generating"
+                                  ? "Generating review..."
+                                  : "Generate post-incident review"}
+                              </button>
+
+                              {pirError && (
+                                <p className="error-message">
+                                  {pirError}
+                                </p>
+                              )}
+
+                              {pirHistory.length > 0 && (
+                                <div className="pir-history">
+                                  <ul>
+                                    {pirHistory.map((review) => (
+                                      <li key={review.id}>
+                                        <details
+                                          open={
+                                            review.id
+                                            === pirHistory[0].id
+                                          }
+                                        >
+                                          <summary>
+                                            <span>
+                                              {formatDate(
+                                                review.created_at,
+                                              )}
+                                            </span>
+                                            <span>
+                                              {review.model_name}
+                                            </span>
+                                            <span
+                                              className={
+                                                "grounding-badge "
+                                                + "grounding-"
+                                                + review.grounding_status
+                                              }
+                                            >
+                                              {review.grounding_status}
+                                            </span>
+                                          </summary>
+                                          <p className="briefing-text">
+                                            {review.content}
+                                          </p>
+                                          <p className="empty-note">
+                                            Generated by{" "}
+                                            {review.generated_by}. Engineer
+                                            review is required before
+                                            sharing.
+                                          </p>
+                                        </details>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </section>
+
+                        <section className="evidence-section duplicates-section">
+                          <h4>Possible duplicates</h4>
+
+                          {selectedIncident.status === "resolved" ? (
+                            <p className="empty-note">
+                              This incident is resolved and cannot be
+                              merged as a duplicate.
+                            </p>
+                          ) : (
+                            <>
+                              {duplicatesState === "loading" && (
+                                <p>Checking for duplicates...</p>
+                              )}
+
+                              {duplicatesState === "error" && (
+                                <p className="error-message">
+                                  {duplicatesError}
+                                </p>
+                              )}
+
+                              {duplicatesState === "ready"
+                                && duplicates.length === 0 && (
+                                <p>No likely duplicates found.</p>
+                              )}
+
+                              {duplicates.length > 0 && (
+                                <ul className="duplicate-list">
+                                  {duplicates.map((candidate) => (
+                                    <li key={candidate.id}>
+                                      <div>
+                                        <strong>
+                                          {candidate.title}
+                                        </strong>
+                                        <span>
+                                          {candidate.service_name}
+                                          {" · "}
+                                          {Math.round(
+                                            candidate.similarity_score
+                                            * 100,
+                                          )}
+                                          % similar
+                                        </span>
+                                      </div>
+                                      <button
+                                        className="secondary-button"
+                                        type="button"
+                                        onClick={() => {
+                                          mergeDuplicate(candidate);
+                                        }}
+                                        disabled={
+                                          mergeState === candidate.id
+                                        }
+                                      >
+                                        {mergeState === candidate.id
+                                          ? "Merging..."
+                                          : "Merge duplicate"}
+                                      </button>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+
+                              {mergeError && (
+                                <p className="error-message">
+                                  {mergeError}
+                                </p>
+                              )}
+
+                              {mergeState === "success" && (
+                                <p className="success-message">
+                                  Duplicate resolved and linked to this
+                                  incident.
+                                </p>
+                              )}
+                            </>
                           )}
                         </section>
 

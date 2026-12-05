@@ -123,7 +123,7 @@ Set at least:
 
 ```env
 POSTGRES_DB=incident_copilot
-POSTGRES_USER=incident_use
+POSTGRES_USER=incident_user
 POSTGRES_PASSWORD=change-me
 POSTGRES_HOST=postgres
 POSTGRES_PORT=5432
@@ -143,10 +143,17 @@ docker compose up --build -d
 docker compose ps
 ```
 
+Apply migrations (safe to re-run; fresh databases can also use this instead of the numbered SQL files):
+
+```bash
+docker compose run --rm backend alembic upgrade head
+```
+
 Open:
 
 - API docs: <http://localhost:8000/docs>
 - Health check: <http://localhost:8000/health>
+- Readiness (DB, model, limiter, briefings, Slack): <http://localhost:8000/ready>
 - Dashboard shortcut: <http://localhost:8000/dashboard> (redirects to the React app)
 
 ### 3. Start the React frontend
@@ -194,15 +201,25 @@ Do **not** use `docker compose down -v` unless you intentionally want to delete 
 | `JWT_SECRET_KEY` | Yes | Signs bearer tokens. Never commit it. |
 | `FRONTEND_ORIGINS` | No | Comma-separated CORS origins. Defaults to local Vite + the Render frontend. |
 | `FRONTEND_URL` | No | Destination for the `/dashboard` shortcut. |
-| `GEMINI_API_KEY` | No | Enables grounded LLM briefings. |
+| `GEMINI_API_KEY` | No | Enables grounded LLM briefings, PIRs, and embeddings. |
 | `GEMINI_MODEL` | No | Gemini model name. |
 | `SLACK_BOT_TOKEN` | No | Slack bot token used to post review alerts. |
 | `SLACK_CHANNEL_ID` | No | Slack channel for incident alerts and acknowledgement. |
 | `SLACK_SIGNING_SECRET` | No | Verifies Slack event requests. |
+| `SLACK_WEBHOOK_URL` | No | Incoming webhook for non-interactive alerts. |
 | `MODEL_ARTIFACT_DIR` | No | Overrides the model artifact directory. Auto-detects `/app/artifacts` or `backend/artifacts`. |
-| `RATE_LIMIT_ENABLED` | No | Enables the in-process limiter. Defaults to `true`; set to `false` for local load tests. |
+| `SEVERITY_CALIBRATION_PATH` | No | Cost matrix written by `training/calibrate_severity_thresholds.py`. Defaults to `artifacts/severity_calibration.json`. |
+| `APP_ENV` | No | Set to `production` to enforce a strong JWT secret at startup. |
+| `RATE_LIMIT_ENABLED` | No | Enables the request limiter. Defaults to `true`; set to `false` for local load tests. |
 | `RATE_LIMIT_AUTH_PER_MINUTE` | No | Login/registration attempts allowed per client per minute. Defaults to `20`. |
-| `RATE_LIMIT_BRIEFING_PER_MINUTE` | No | Briefing generations allowed per client per minute. Defaults to `10`. |
+| `RATE_LIMIT_BRIEFING_PER_MINUTE` | No | Briefing/PIR generations allowed per client per minute. Defaults to `10`. |
+| `RATE_LIMIT_REDIS_URL` | No | Shared Redis store for multi-replica rate limiting. Falls back to memory per process if unreachable. |
+| `RATE_LIMIT_REDIS_PREFIX` | No | Key prefix for shared rate-limit buckets. |
+| `TRUST_PROXY_HEADERS` | No | Trust `X-Forwarded-For` only when running behind a proxy you control. |
+| `SLO_BUDGET_PERCENT` | No | Error-budget percentage used by the SLO burn-rate endpoint. Defaults to `10`. |
+| `SEMANTIC_SEARCH_ENABLED` | No | Enables pgvector retrieval; TF-IDF remains the fallback. |
+| `GEMINI_EMBEDDING_MODEL` | No | Embedding model. Defaults to `text-embedding-004`. |
+| `GEMINI_EMBEDDING_DIMENSION` | No | Embedding dimensions. Defaults to `768`. |
 
 ---
 
@@ -225,7 +242,15 @@ Do **not** use `docker compose down -v` unless you intentionally want to delete 
 | `PATCH` | `/incidents/{id}` | Engineer | Update severity or status (resolution requires `/resolve`). |
 | `POST` | `/incidents/{id}/triage` | Engineer | Re-run triage. |
 | `POST` | `/incidents/{id}/resolve` | Engineer | Save resolution details. |
-| `GET` | `/incidents/{id}/similar` | Engineer | Similar past incidents. |
+| `GET` | `/incidents/{id}/similar` | Engineer | Similar past incidents (semantic with TF-IDF fallback). |
+| `PATCH` | `/incidents/{id}/assignee` | Engineer | Assign or unassign an engineer. |
+| `GET` | `/incidents/{id}/comments` | Authenticated | Incident timeline notes. |
+| `POST` | `/incidents/{id}/comments` | Engineer | Add a timeline note. |
+| `GET` | `/incidents/{id}/duplicates` | Engineer | Candidate duplicates with similarity scores. |
+| `POST` | `/incidents/{id}/merge` | Engineer | Resolve and link a duplicate to this incident. |
+| `POST` | `/incidents/{id}/post-incident-review` | Engineer | Generate a PIR from the resolved timeline. |
+| `GET` | `/incidents/{id}/post-incident-reviews` | Engineer | Saved PIR history. |
+| `GET` | `/engineers` | Engineer | Assignable engineer directory. |
 
 ### Fix Memory
 | Method | Endpoint | Access | Purpose |
@@ -260,8 +285,15 @@ Do **not** use `docker compose down -v` unless you intentionally want to delete 
 | `GET` | `/llm-generation-summary` | Engineer | LLM quality/cost summary. |
 | `GET` | `/analytics/incidents` | Engineer | Incident analytics. |
 | `GET` | `/analytics/resolutions` | Engineer | Resolution history. |
+| `GET` | `/analytics/sla-burn` | Engineer | Per-service SLO burn rate and on-call owner. |
+| `GET` | `/on-call` | Engineer | Upcoming on-call windows. |
+| `POST` | `/on-call` | Engineer | Create an on-call window. |
+| `DELETE` | `/on-call/{id}` | Engineer | Remove an on-call window. |
 | `GET` | `/engineer-notifications` | Engineer | Notification inbox. |
 | `PATCH` | `/engineer-notifications/{id}/read` | Engineer | Mark a notification read. |
+| `PATCH` | `/engineer-notifications/read-all` | Engineer | Mark every pending notification read. |
+| `GET` | `/ready` | Public | Database, model, limiter, briefing, and Slack readiness. |
+| `GET` | `/semantic-search/status` | Engineer | pgvector availability and embedding count. |
 | `POST` | `/ml/classify-incident` | Authenticated | Classify text without saving an incident. |
 | `POST` | `/ml/route-incident` | Authenticated | Classify and route text without saving. |
 | `GET` | `/ml/model-metadata` | Authenticated | Active model metadata. |
@@ -336,6 +368,16 @@ The candidate is not promoted automatically. Current demo metrics are intentiona
 
 Severity accuracy remains too low for autonomous escalation, so the system keeps a human in the loop and uses guardrails for impact phrases.
 
+### Cost-sensitive severity
+
+Under-estimating an incident costs more than over-estimating it. `app/severity_calibration.py` converts calibrated class probabilities into the lowest-expected-cost severity using an asymmetric cost matrix, instead of a plain argmax. Without a calibration file the system falls back to conservative defaults.
+
+```bash
+docker compose run --rm backend python training/calibrate_severity_thresholds.py
+```
+
+The script compares argmax and cost-sensitive decisions on a holdout split and only writes `artifacts/severity_calibration.json` when expected cost does not increase (use `--force` to override). Engineer-confirmed reviews exported with `training/export_feedback_training_data.py` are included automatically. The resulting decision remains a recommendation; humans still approve severity.
+
 ---
 
 ## Testing
@@ -366,7 +408,22 @@ npm run lint
 npm run build
 ```
 
-Fix Memory tests cover repeat detection, unrelated incidents, stop-word-only input, step extraction, signature normalization, coverage insights, API access control, and idempotent reuse recording. Access-control tests verify that classifier endpoints require login, that reviews use the authenticated engineer's name, and that the generic update endpoint cannot bypass the resolution workflow.
+Fix Memory tests cover repeat detection, unrelated incidents, stop-word-only input, step extraction, signature normalization, coverage insights, API access control, and idempotent reuse recording. Access-control tests verify that classifier endpoints require login, that reviews use the authenticated engineer's name, and that the generic update endpoint cannot bypass the resolution workflow. Further suites cover assignment, timeline notes, duplicate merge, PIR generation, SLO burn/on-call, bulk notification reads, Redis limiter fallback/pruning, cost-sensitive severity, and semantic-search fallback.
+
+The suite currently has 66 backend tests.
+
+### Browser end-to-end tests
+
+The React workspace is exercised with `playwright-core` against an installed Chrome:
+
+```bash
+docker compose exec -T backend python scripts/e2e_seed.py seed
+cd e2e && npm install
+E2E_SEED='<JSON printed by the seed step>' npm test
+docker compose exec -T backend python scripts/e2e_seed.py cleanup
+```
+
+The browser suite covers notifications, server-side pagination, assignment, timeline notes, briefing history, duplicate merge, live PIR generation, and SLO/on-call. See [e2e/README.md](e2e/README.md) for Windows/PowerShell instructions and screenshots.
 
 ---
 
@@ -395,7 +452,22 @@ GEMINI_API_KEY
 SLACK_BOT_TOKEN
 SLACK_CHANNEL_ID
 SLACK_SIGNING_SECRET
+SLACK_WEBHOOK_URL
 ```
+
+Apply migrations before starting a new release:
+
+```bash
+alembic upgrade head
+```
+
+Existing databases created with the numbered SQL files should be marked once:
+
+```bash
+alembic stamp head
+```
+
+Set `APP_ENV=production` so startup fails fast on an unsafe JWT secret. Use the pgvector Postgres image for semantic retrieval; without the extension the API automatically falls back to TF-IDF. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the full production checklist, multi-replica rate limiting, and the migration runbook.
 
 Slack event URL:
 
@@ -416,24 +488,31 @@ ai-incident-triage-copilot/
 │   │   ├── fix_memory_service.py   # Recurrence detection + fix reuse
 │   │   ├── triage_service.py       # ML + guardrail + routing
 │   │   ├── correlation_service.py  # Change-event correlation
-│   │   ├── llm_service.py          # Grounded Gemini briefings
+│   │   ├── llm_service.py          # Grounded Gemini briefings + PIRs
+│   │   ├── semantic_search_service.py # pgvector retrieval + TF-IDF fallback
+│   │   ├── severity_calibration.py # Cost-sensitive severity decisions
+│   │   ├── config.py               # Env validation + readiness report
 │   │   ├── auth_service.py         # JWT + password hashing
-│   │   ├── rate_limit.py           # In-process request limite
+│   │   ├── rate_limit.py           # In-memory / Redis request limiter
 │   │   ├── analytics_service.py    # Operations metrics
 │   │   ├── models.py               # SQLAlchemy models
 │   │   ├── schemas.py              # Pydantic contracts
 │   │   └── main.py                 # FastAPI routes
-│   ├── migrations/                 # SQL schema changes
+│   ├── alembic/                    # Alembic environment + revisions
+│   ├── migrations/                 # Numbered SQL schema changes
+│   ├── scripts/                    # Engineer creation + E2E seed/cleanup
 │   ├── tests/                      # Pytest suite
-│   ├── training/                   # Model training and evaluation
+│   ├── training/                   # Model training, evaluation, calibration
 │   └── artifacts/                  # Trained model artifacts
 ├── frontend/
 │   └── src/
 │       ├── App.jsx                 # React workspace
 │       ├── api.js                  # API client
 │       └── App.css                 # UI styles
+├── e2e/                            # Playwright browser flows + seed docs
 ├── sample-data/                    # Synthetic demo incidents
 ├── docs/
+│   ├── DEPLOYMENT.md               # Production runbook
 │   └── FIX_MEMORY.md               # Feature design and API contract
 ├── docker-compose.yml
 └── .env.example
@@ -479,13 +558,13 @@ docker compose exec backend ls /app/artifacts
 
 ## Roadmap
 
-- [ ] Replace synthetic training data with anonymized, engineer-confirmed incidents.
-- [ ] Improve severity calibration and evaluate cost-sensitive thresholds.
-- [ ] Add pgvector semantic retrieval alongside TF-IDF.
-- [ ] Add incident deduplication and merge workflows.
-- [ ] Add Post-Incident Review (PIR) generation from the full timeline.
-- [ ] Add SLO burn-rate alerts and on-call schedules.
-- [ ] Add end-to-end browser tests for the React workspace.
+- [ ] Replace synthetic training data with anonymized, engineer-confirmed incidents. This requires an operator-supplied dataset; the export and training scripts are ready.
+- [x] Improve severity calibration with cost-sensitive expected-cost decisions.
+- [x] Add pgvector semantic retrieval alongside TF-IDF.
+- [x] Add incident deduplication and merge workflows.
+- [x] Add Post-Incident Review (PIR) generation from the full timeline.
+- [x] Add SLO burn-rate alerts and on-call schedules.
+- [x] Add end-to-end browser tests for the React workspace.
 
 ---
 
@@ -493,4 +572,6 @@ docker compose exec backend ls /app/artifacts
 
 This is a portfolio and learning project, not a production incident platform. The classifier is trained on synthetic data, the deployment is a demo, and every high-impact decision remains human-reviewed.
 
-See [docs/FIX_MEMORY.md](docs/FIX_MEMORY.md) for the newest feature.
+The only remaining data task is operational: importing real, anonymized, engineer-confirmed incidents. The pipeline (`training/export_feedback_training_data.py` → `training/train_incident_classifier.py` → `training/calibrate_severity_thresholds.py`) is implemented and documented, but no synthetic substitute is used to claim real-world accuracy.
+
+See [docs/FIX_MEMORY.md](docs/FIX_MEMORY.md) for the Fix Memory design and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for production operations.
