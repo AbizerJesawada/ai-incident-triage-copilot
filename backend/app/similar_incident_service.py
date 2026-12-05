@@ -34,9 +34,16 @@ def find_similar_incidents(
     ]
 
     vectorizer = TfidfVectorizer(stop_words="english")
-    text_matrix = vectorizer.fit_transform(
-        [target_text, *candidate_texts],
-    )
+
+    try:
+        text_matrix = vectorizer.fit_transform(
+            [target_text, *candidate_texts],
+        )
+    except ValueError:
+        # Text made only of stop words or single characters produces an
+        # empty vocabulary. Treat it as "no comparable incidents" rather
+        # than returning a 500 to the workspace.
+        return []
 
     similarity_scores = cosine_similarity(
         text_matrix[0:1],

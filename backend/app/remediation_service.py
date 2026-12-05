@@ -42,10 +42,16 @@ def generate_remediation_recommendations(
     possible_causes = [
         correlation
         for correlation in correlations
-        if correlation.correlation_score >= MIN_RECOMMENDATION_SCORE
-        and change_events_by_id[
-            correlation.change_event_id
-        ].occurred_at <= incident.created_at
+        if (
+            correlation.correlation_score >= MIN_RECOMMENDATION_SCORE
+            and (
+                change_event := change_events_by_id.get(
+                    correlation.change_event_id,
+                )
+            )
+            is not None
+            and change_event.occurred_at <= incident.created_at
+        )
     ]
 
     if not possible_causes:

@@ -44,3 +44,19 @@ def test_no_candidates_returns_empty_list() -> None:
     )
 
     assert matches == []
+
+
+def test_stop_word_only_text_returns_empty_list() -> None:
+    candidate = SimpleNamespace(
+        id="empty-1",
+        title="the and",
+        description="a of",
+    )
+
+    matches = find_similar_incidents(
+        target_title="the",
+        target_description="and",
+        candidate_incidents=[candidate],
+    )
+
+    assert matches == []

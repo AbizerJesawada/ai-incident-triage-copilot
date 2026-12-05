@@ -1,0 +1,11 @@
+# Keep line endings consistent when the repository is used from both
+# Windows and WSL. Source and docs are stored with LF endings.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.joblib binary
+*.pdf binary

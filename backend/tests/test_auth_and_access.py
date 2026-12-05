@@ -139,6 +139,28 @@ def test_register_login_and_get_current_user() -> None:
             )
 
 
+def test_duplicate_registration_returns_conflict() -> None:
+    client = TestClient(app)
+    email = f"duplicate-test-{uuid4()}@example.com"
+    payload = {
+        "email": email,
+        "full_name": "Duplicate Test User",
+        "password": "secure-test-password",
+    }
+    user_id = None
+
+    try:
+        first_response = client.post("/auth/register", json=payload)
+        second_response = client.post("/auth/register", json=payload)
+
+        assert first_response.status_code == 201
+        assert second_response.status_code == 409
+        user_id = UUID(first_response.json()["id"])
+    finally:
+        if user_id is not None:
+            delete_test_data(incident_ids=[], user_ids=[user_id])
+
+
 def test_normal_user_sees_only_own_incidents() -> None:
     first_user = create_user(full_name="First Test User")
     second_user = create_user(full_name="Second Test User")
@@ -221,5 +243,43 @@ def test_normal_user_cannot_use_engineer_routes() -> None:
     finally:
         delete_test_data(
             incident_ids=[incident.id],
+            user_ids=[user.id],
+        )
+
+
+def test_ml_endpoints_require_login() -> None:
+    client = TestClient(app)
+    payload = {
+        "title": "Payment failures",
+        "description": "Customers cannot complete checkout.",
+        "service_name": "payment-api",
+    }
+
+    unauthenticated_response = client.post(
+        "/ml/classify-incident",
+        json=payload,
+    )
+
+    assert unauthenticated_response.status_code == 401
+
+    user = create_user()
+
+    try:
+        authenticated_response = client.post(
+            "/ml/classify-incident",
+            headers=get_headers(user),
+            json=payload,
+        )
+        metadata_response = client.get(
+            "/ml/model-metadata",
+            headers=get_headers(user),
+        )
+
+        assert authenticated_response.status_code == 200
+        assert "predicted_severity" in authenticated_response.json()
+        assert metadata_response.status_code == 200
+    finally:
+        delete_test_data(
+            incident_ids=[],
             user_ids=[user.id],
         )

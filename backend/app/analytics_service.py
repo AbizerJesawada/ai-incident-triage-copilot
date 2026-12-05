@@ -1,6 +1,5 @@
 from collections import Counter
-from datetime import datetime
-from typing import Iterable
+from collections.abc import Iterable
 
 from app.models import Incident
 

@@ -49,10 +49,23 @@ def send_engineer_review_alert(
             payload = json.loads(
                 response.read().decode("utf-8")
             )
-    except (HTTPError, URLError):
+    except (
+        HTTPError,
+        URLError,
+        TimeoutError,
+        OSError,
+        ValueError,
+    ):
+        # Slack is advisory. A network failure or a non-JSON proxy response
+        # must never block incident intake.
         return None
 
-    if not payload.get("ok"):
+    if (
+        not isinstance(payload, dict)
+        or not payload.get("ok")
+        or not payload.get("channel")
+        or not payload.get("ts")
+    ):
         return None
 
     return {

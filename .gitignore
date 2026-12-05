@@ -1,14 +1,35 @@
+# Secrets and local environment
 .env
+.env.*
+!.env.example
+!.env.*.example
+
+# Python
 __pycache__/
 *.py[cod]
 .venv/
-node_modules/
-.next/
+.pytest_cache/
+*.egg-info/
+.python-version
+
+# Model artifacts
 backend/artifacts/*.joblib
 backend/artifacts/*.json
-sample-data/external/
-
-sample-data/external/
-
-ngrok
 backend/artifacts/engineer_feedback_training.csv
+
+# Node / frontend
+node_modules/
+.next/
+dist/
+.vite/
+
+# Local databases and logs
+*.db
+*.sqlite3
+*.log
+
+# Local-only / large files
+ngrok
+sample-data/external/
+.DS_Store
+Thumbs.db

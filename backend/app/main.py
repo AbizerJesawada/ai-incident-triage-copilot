@@ -1,7 +1,7 @@
 import json
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from pathlib import Path
 from time import perf_counter
 from uuid import UUID
 
@@ -14,8 +14,9 @@ from fastapi import (
     status,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
-from sqlalchemy import func, select
+from fastapi.responses import RedirectResponse
+from sqlalchemy import func, or_, select, text
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.correlation_service import (
@@ -24,14 +25,20 @@ from app.correlation_service import (
 )
 from app.database import Base, engine, get_db
 from app.escalation_router import route_incident
+from app.fix_memory_service import (
+    build_fix_memory,
+    build_fix_memory_insights,
+)
 from app.llm_service import (
     generate_incident_briefing,
     validate_briefing_evidence,
 )
 from app.ml_classifier import get_model_metadata, predict_incident
 from app.models import (
+    BriefingSnapshot,
     ChangeEvent,
     EngineerNotification,
+    FixMemoryReuse,
     Incident,
     IncidentChangeCorrelation,
     IncidentReview,
@@ -42,14 +49,20 @@ from app.models import (
 from app.notification_service import (
     create_review_notification_if_needed,
 )
+from app.rate_limit import rate_limit
 from app.remediation_service import (
     generate_remediation_recommendations,
 )
 from app.schemas import (
+    BriefingSnapshotResponse,
     ChangeEventCreate,
     ChangeEventResponse,
     EngineerNotificationResponse,
     FeedbackTrainingExample,
+    FixMemoryInsightsResponse,
+    FixMemoryResponse,
+    FixMemoryReuseCreate,
+    FixMemoryReuseResponse,
     IncidentBriefingResponse,
     IncidentChangeCorrelationResponse,
     IncidentClassificationRequest,
@@ -64,6 +77,7 @@ from app.schemas import (
     IncidentUpdate,
     LLMGenerationLogResponse,
     LLMGenerationSummaryResponse,
+    PaginatedIncidentsResponse,
     RemediationRecommendationResponse,
     RemediationRecommendationReview,
     RootCauseHypothesisResponse,
@@ -97,7 +111,40 @@ from app.auth_service import (
 )
 from app.analytics_service import build_incident_analytics
 
-STATIC_DIR = Path(__file__).parent / "static"
+DEFAULT_ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "https://incident-copilot-frontend.onrender.com",
+]
+
+LOGIN_RATE_LIMIT = rate_limit(
+    "auth-login",
+    "RATE_LIMIT_AUTH_PER_MINUTE",
+    default_limit=20,
+)
+REGISTER_RATE_LIMIT = rate_limit(
+    "auth-register",
+    "RATE_LIMIT_AUTH_PER_MINUTE",
+    default_limit=20,
+)
+BRIEFING_RATE_LIMIT = rate_limit(
+    "briefing",
+    "RATE_LIMIT_BRIEFING_PER_MINUTE",
+    default_limit=10,
+)
+
+
+def get_allowed_origins() -> list[str]:
+    configured_origins = os.getenv("FRONTEND_ORIGINS", "")
+
+    if not configured_origins.strip():
+        return DEFAULT_ALLOWED_ORIGINS
+
+    return [
+        origin.strip()
+        for origin in configured_origins.split(",")
+        if origin.strip()
+    ]
 
 
 @asynccontextmanager
@@ -113,11 +160,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "https://incident-copilot-frontend.onrender.com",
-    ],
+    allow_origins=get_allowed_origins(),
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -132,6 +175,7 @@ app.add_middleware(
 def register_user(
     user_data: UserRegistrationCreate,
     db: Session = Depends(get_db),
+    _rate_limit: None = Depends(REGISTER_RATE_LIMIT),
 ) -> User:
     email = user_data.email.strip().lower()
     full_name = user_data.full_name.strip()
@@ -172,7 +216,18 @@ def register_user(
     )
 
     db.add(user)
-    db.commit()
+
+    try:
+        db.commit()
+    except IntegrityError:
+        # The pre-check above is not atomic. A concurrent registration can
+        # win the unique-email race, which must be a clean 409, not a 500.
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists.",
+        ) from None
+
     db.refresh(user)
 
     return user
@@ -185,6 +240,7 @@ def register_user(
 def login_user(
     login_data: UserLoginRequest,
     db: Session = Depends(get_db),
+    _rate_limit: None = Depends(LOGIN_RATE_LIMIT),
 ) -> AccessTokenResponse:
     email = login_data.email.strip().lower()
 
@@ -224,15 +280,32 @@ def get_my_account(
 
 
 @app.get("/health")
-def health_check() -> dict[str, str]:
+def health_check(
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    try:
+        db.execute(text("SELECT 1"))
+    except SQLAlchemyError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database is unavailable.",
+        ) from error
+
     return {
         "status": "ok",
         "service": "ai-incident-triage-copilot-backend",
+        "database": "ok",
     }
 
 @app.get("/dashboard", include_in_schema=False)
-def dashboard() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html")
+def dashboard() -> RedirectResponse:
+    return RedirectResponse(
+        url=os.getenv(
+            "FRONTEND_URL",
+            "http://localhost:5173",
+        ),
+        status_code=status.HTTP_307_TEMPORARY_REDIRECT,
+    )
 
 
 @app.post(
@@ -304,6 +377,21 @@ def create_incident(
     return incident
 
 
+def refresh_incident_sla_status(incident: Incident) -> str:
+    if incident.status == "resolved":
+        incident.sla_status = "resolved"
+        return incident.sla_status
+
+    incident.sla_status = calculate_sla_status(
+        sla_due_at=incident.sla_due_at,
+        predicted_severity=(
+            incident.predicted_severity or "medium"
+        ),
+    )
+
+    return incident.sla_status
+
+
 @app.get(
     "/incidents",
     response_model=list[IncidentResponse],
@@ -344,20 +432,128 @@ def list_incidents(
     incidents = list(db.scalars(statement).all())
 
     for incident in incidents:
-        if incident.status == "resolved":
-            incident.sla_status = "resolved"
-            continue
-
-        incident.sla_status = calculate_sla_status(
-            sla_due_at=incident.sla_due_at,
-            predicted_severity=(
-                incident.predicted_severity or "medium"
-            ),
-        )
+        refresh_incident_sla_status(incident)
 
     db.commit()
 
     return incidents
+
+
+@app.get(
+    "/incidents/page",
+    response_model=PaginatedIncidentsResponse,
+)
+def list_incidents_page(
+    search: str | None = None,
+    severity: str | None = None,
+    status_filter: str | None = Query(
+        default=None,
+        alias="status",
+    ),
+    service_name: str | None = None,
+    sla_status: str | None = None,
+    limit: int = Query(default=8, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=100000),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, object]:
+    scope_filters = []
+
+    if current_user.role != "engineer":
+        scope_filters.append(
+            Incident.reported_by_user_id == current_user.id,
+        )
+
+    filters = list(scope_filters)
+
+    if severity:
+        filters.append(Incident.severity == severity)
+
+    if status_filter:
+        filters.append(Incident.status == status_filter)
+
+    if service_name:
+        filters.append(Incident.service_name == service_name)
+
+    normalized_search = (search or "").strip().lower()
+
+    if normalized_search:
+        filters.append(
+            or_(
+                func.lower(Incident.title).contains(
+                    normalized_search,
+                    autoescape=True,
+                ),
+                func.lower(Incident.description).contains(
+                    normalized_search,
+                    autoescape=True,
+                ),
+                func.lower(Incident.service_name).contains(
+                    normalized_search,
+                    autoescape=True,
+                ),
+            )
+        )
+
+    services = list(
+        db.scalars(
+            select(Incident.service_name)
+            .where(*scope_filters)
+            .distinct()
+            .order_by(Incident.service_name)
+        ).all()
+    )
+
+    if sla_status:
+        # SLA status depends on the current time and the severity-specific
+        # window, so it is evaluated in Python rather than duplicated as
+        # database-specific interval arithmetic.
+        candidates = list(
+            db.scalars(
+                select(Incident)
+                .where(*filters)
+                .order_by(Incident.created_at.desc())
+            ).all()
+        )
+
+        for incident in candidates:
+            refresh_incident_sla_status(incident)
+
+        matching = [
+            incident
+            for incident in candidates
+            if incident.sla_status == sla_status
+        ]
+        total = len(matching)
+        items = matching[offset:offset + limit]
+    else:
+        total = db.scalar(
+            select(func.count())
+            .select_from(Incident)
+            .where(*filters)
+        ) or 0
+        items = list(
+            db.scalars(
+                select(Incident)
+                .where(*filters)
+                .order_by(Incident.created_at.desc())
+                .offset(offset)
+                .limit(limit)
+            ).all()
+        )
+
+        for incident in items:
+            refresh_incident_sla_status(incident)
+
+    db.commit()
+
+    return {
+        "items": items,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "services": services,
+    }
 
 @app.get(
     "/analytics/incidents",
@@ -440,6 +636,7 @@ def list_resolution_history(
 )
 def list_sla_breaches(
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
 ) -> list[Incident]:
     incidents = list(
         db.scalars(
@@ -491,9 +688,17 @@ def resolve_incident(
             detail="Incident is already resolved.",
         )
 
+    resolution_note = resolution_data.resolution_note.strip()
+
+    if len(resolution_note) < 10:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Resolution note must contain at least 10 characters.",
+        )
+
     incident.status = "resolved"
     incident.resolved_by = current_user.full_name
-    incident.resolution_note = resolution_data.resolution_note
+    incident.resolution_note = resolution_note
     incident.resolved_at = datetime.now(timezone.utc)
     incident.sla_status = "resolved"
 
@@ -522,9 +727,10 @@ def list_similar_incidents(
 
     candidates = list(
         db.scalars(
-            select(Incident).where(
-                Incident.id != incident.id,
-            )
+            select(Incident)
+            .where(Incident.id != incident.id)
+            .order_by(Incident.created_at.desc())
+            .limit(500)
         ).all()
     )
 
@@ -547,6 +753,186 @@ def list_similar_incidents(
         )
         for match, score in matches
 ]
+
+
+@app.get(
+    "/incidents/{incident_id}/fix-memory",
+    response_model=FixMemoryResponse,
+)
+def get_incident_fix_memory(
+    incident_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+) -> FixMemoryResponse:
+    incident = db.get(Incident, incident_id)
+
+    if incident is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Incident not found.",
+        )
+
+    resolved_incidents = list(
+        db.scalars(
+            select(Incident)
+            .where(
+                Incident.status == "resolved",
+                Incident.id != incident_id,
+                Incident.resolution_note.is_not(None),
+            )
+            .order_by(Incident.resolved_at.desc())
+            .limit(500)
+        ).all()
+    )
+
+    reuse_rows = list(
+        db.scalars(
+            select(FixMemoryReuse).where(
+                FixMemoryReuse.incident_id == incident_id,
+            )
+        ).all()
+    )
+
+    memory = build_fix_memory(
+        incident=incident,
+        resolved_incidents=resolved_incidents,
+    )
+
+    return FixMemoryResponse(
+        incident_id=incident.id,
+        **memory,
+        reuse_count=len(reuse_rows),
+        previously_reused=bool(reuse_rows),
+    )
+
+
+@app.post(
+    "/incidents/{incident_id}/fix-memory/reuse",
+    response_model=FixMemoryReuseResponse,
+)
+def record_fix_memory_reuse(
+    incident_id: UUID,
+    reuse_data: FixMemoryReuseCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+) -> FixMemoryReuseResponse:
+    incident = db.get(Incident, incident_id)
+
+    if incident is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Incident not found.",
+        )
+
+    source_incident = db.get(
+        Incident,
+        reuse_data.source_incident_id,
+    )
+
+    if source_incident is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Source incident not found.",
+        )
+
+    if source_incident.id == incident.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An incident cannot reuse its own resolution.",
+        )
+
+    if (
+        source_incident.status != "resolved"
+        or not (source_incident.resolution_note or "").strip()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "The source incident must be resolved with a saved "
+                "resolution note."
+            ),
+        )
+
+    reuse = db.scalar(
+        select(FixMemoryReuse).where(
+            FixMemoryReuse.incident_id == incident_id,
+            FixMemoryReuse.source_incident_id
+            == reuse_data.source_incident_id,
+        )
+    )
+
+    if reuse is None:
+        reuse = FixMemoryReuse(
+            incident_id=incident_id,
+            source_incident_id=reuse_data.source_incident_id,
+            engineer_name=current_user.full_name,
+        )
+        db.add(reuse)
+
+        try:
+            db.commit()
+            db.refresh(reuse)
+        except IntegrityError:
+            # A concurrent request may have inserted the same pair after our
+            # lookup. The unique constraint keeps the metric accurate, so
+            # treat the race as an idempotent success.
+            db.rollback()
+            reuse = db.scalar(
+                select(FixMemoryReuse).where(
+                    FixMemoryReuse.incident_id == incident_id,
+                    FixMemoryReuse.source_incident_id
+                    == reuse_data.source_incident_id,
+                )
+            )
+
+            if reuse is None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Could not record the fix reuse.",
+                ) from None
+
+    reuse_count = (
+        db.scalar(
+            select(func.count())
+            .select_from(FixMemoryReuse)
+            .where(FixMemoryReuse.incident_id == incident_id)
+        )
+        or 0
+    )
+
+    return FixMemoryReuseResponse(
+        incident_id=incident_id,
+        source_incident_id=reuse_data.source_incident_id,
+        engineer_name=reuse.engineer_name,
+        reused_at=reuse.reused_at,
+        reuse_count=int(reuse_count),
+    )
+
+
+@app.get(
+    "/fix-memory/insights",
+    response_model=FixMemoryInsightsResponse,
+)
+def get_fix_memory_insights(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+) -> FixMemoryInsightsResponse:
+    resolved_incidents = list(
+        db.scalars(
+            select(Incident).where(
+                Incident.status == "resolved",
+            )
+        ).all()
+    )
+
+    reuses = list(db.scalars(select(FixMemoryReuse)).all())
+
+    return FixMemoryInsightsResponse(
+        **build_fix_memory_insights(
+            resolved_incidents=resolved_incidents,
+            reuses=reuses,
+        ),
+    )
 
 
 @app.get(
@@ -586,6 +972,7 @@ def update_incident(
     incident_id: UUID,
     incident_data: IncidentUpdate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
 ) -> Incident:
     incident = db.get(Incident, incident_id)
 
@@ -593,6 +980,18 @@ def update_incident(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Incident not found.",
+        )
+
+    if incident_data.status == "resolved":
+        # Resolving through this generic endpoint would skip the required
+        # resolution note, resolver, and timestamp, leaving analytics and Fix
+        # Memory with a resolved incident that has no record of how it was fixed.
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Use POST /incidents/{incident_id}/resolve to resolve an "
+                "incident with a saved resolution note."
+            ),
         )
 
     for field_name, value in incident_data.model_dump(
@@ -614,6 +1013,7 @@ def update_incident(
 def create_change_event(
     event_data: ChangeEventCreate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
 ) -> ChangeEvent:
     event = ChangeEvent(
         **event_data.model_dump(exclude_none=True),
@@ -635,6 +1035,7 @@ def list_change_events(
     event_type: str | None = None,
     limit: int = Query(default=50, ge=1, le=100),
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
 ) -> list[ChangeEvent]:
     statement = select(ChangeEvent)
 
@@ -663,6 +1064,7 @@ def get_related_change_events(
     incident_id: UUID,
     window_minutes: int = Query(default=30, ge=1, le=240),
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
 ) -> list[ChangeEvent]:
     incident, events = find_related_change_events(
         db=db,
@@ -685,6 +1087,7 @@ def get_related_change_events(
 )
 def classify_incident(
     incident_data: IncidentClassificationRequest,
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, object]:
     return predict_incident(
         title=incident_data.title,
@@ -694,7 +1097,9 @@ def classify_incident(
 
 
 @app.get("/ml/model-metadata")
-def get_incident_classifier_metadata() -> dict:
+def get_incident_classifier_metadata(
+    current_user: User = Depends(get_current_user),
+) -> dict:
     try:
         return get_model_metadata()
     except FileNotFoundError as error:
@@ -710,6 +1115,7 @@ def get_incident_classifier_metadata() -> dict:
 )
 def route_new_incident(
     incident_data: IncidentClassificationRequest,
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, object]:
     prediction = predict_incident(
         title=incident_data.title,
@@ -742,6 +1148,7 @@ def route_new_incident(
 def retriage_incident(
     incident_id: UUID,
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
 ) -> Incident:
     incident = db.get(Incident, incident_id)
 
@@ -817,6 +1224,7 @@ def create_incident_review(
     incident_id: UUID,
     review_data: IncidentReviewCreate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
 ) -> IncidentReview:
     incident = db.get(Incident, incident_id)
 
@@ -828,19 +1236,40 @@ def create_incident_review(
 
     review = IncidentReview(
         incident_id=incident_id,
-        **review_data.model_dump(),
+        **review_data.model_dump(exclude={"reviewer_name"}),
+        reviewer_name=current_user.full_name,
     )
 
-    db.add(incident)
+    db.add(review)
     db.flush()
 
-    create_review_notification_if_needed(
-        db=db,
-        incident=incident,
+    # Submitting a review is itself the human acknowledgement. Reusing the
+    # creation-time alert helper here would page the team again whenever an
+    # earlier notification had already been read.
+    pending_notifications = list(
+        db.scalars(
+            select(EngineerNotification).where(
+                EngineerNotification.incident_id == incident_id,
+                EngineerNotification.notification_type
+                == "human_review_required",
+                EngineerNotification.status == "pending",
+            )
+        ).all()
     )
 
+    reviewed_at = datetime.now(timezone.utc)
+
+    for notification in pending_notifications:
+        notification.status = "read"
+        notification.read_at = reviewed_at
+
+    # A completed review is the human acknowledgement. Only a decision that
+    # explicitly asks for more work keeps the incident in the review queue.
+    if review_data.decision != "needs_investigation":
+        incident.human_review_required = False
+
     db.commit()
-    db.refresh(incident)
+    db.refresh(review)
 
     return review
 
@@ -852,6 +1281,7 @@ def create_incident_review(
 def list_incident_reviews(
     incident_id: UUID,
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
 ) -> list[IncidentReview]:
     incident = db.get(Incident, incident_id)
 
@@ -875,13 +1305,16 @@ def list_incident_reviews(
     response_model=list[IncidentResponse],
 )
 def list_review_queue(
+    limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
 ) -> list[Incident]:
     statement = (
         select(Incident)
         .where(Incident.human_review_required.is_(True))
         .where(Incident.status != "resolved")
         .order_by(Incident.created_at.desc())
+        .limit(limit)
     )
 
     return list(db.scalars(statement).all())
@@ -891,7 +1324,9 @@ def list_review_queue(
     response_model=list[FeedbackTrainingExample],
 )
 def list_feedback_training_examples(
+    limit: int = Query(default=200, ge=1, le=1000),
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
 ) -> list[dict[str, object]]:
     statement = (
         select(IncidentReview, Incident)
@@ -902,6 +1337,7 @@ def list_feedback_training_examples(
         .where(IncidentReview.actual_category.is_not(None))
         .where(IncidentReview.actual_severity.is_not(None))
         .order_by(IncidentReview.created_at.desc())
+        .limit(limit)
     )
 
     rows = db.execute(statement).all()
@@ -929,6 +1365,7 @@ def refresh_incident_correlations(
     incident_id: UUID,
     window_minutes: int = Query(default=30, ge=1, le=240),
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
 ) -> list[IncidentChangeCorrelation]:
     incident = db.get(Incident, incident_id)
 
@@ -955,6 +1392,7 @@ def refresh_incident_correlations(
 def list_incident_correlations(
     incident_id: UUID,
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
 ) -> list[IncidentChangeCorrelation]:
     incident = db.get(Incident, incident_id)
 
@@ -1079,9 +1517,13 @@ def get_root_cause_hypothesis(
     root_cause_correlations = [
         correlation
         for correlation in correlations
-        if change_events_by_id[
-            correlation.change_event_id
-        ].occurred_at <= incident.created_at
+        if (
+            (change_event := change_events_by_id.get(
+                correlation.change_event_id,
+            ))
+            is not None
+            and change_event.occurred_at <= incident.created_at
+        )
     ]
 
     hypothesis = build_root_cause_hypothesis(
@@ -1238,6 +1680,7 @@ def review_remediation_recommendation(
     recommendation_id: UUID,
     review_data: RemediationRecommendationReview,
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
 ) -> RemediationRecommendation:
     recommendation = db.get(
         RemediationRecommendation,
@@ -1257,7 +1700,7 @@ def review_remediation_recommendation(
         )
 
     recommendation.status = review_data.status
-    recommendation.reviewer_name = review_data.reviewer_name
+    recommendation.reviewer_name = current_user.full_name
     recommendation.review_note = review_data.review_note
     recommendation.reviewed_at = datetime.now(timezone.utc)
 
@@ -1274,6 +1717,7 @@ def get_incident_briefing(
     incident_id: UUID,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_engineer),
+    _rate_limit: None = Depends(BRIEFING_RATE_LIMIT),
 ) -> dict[str, object]:
     incident = db.get(Incident, incident_id)
 
@@ -1401,15 +1845,20 @@ def get_incident_briefing(
             model_name="unknown",
             status="error",
             latency_ms=latency_ms,
-            error_message=str(error),
+            error_message=str(error)[:2000],
         )
 
         db.add(failed_log)
         db.commit()
 
+        # The audit row keeps the provider error, but the client receives a
+        # stable message so internal configuration details do not leak.
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Could not generate incident briefing: {error}",
+            detail=(
+                "Could not generate the incident briefing. "
+                "Check the LLM configuration and try again."
+            ),
         ) from error
 
     latency_ms = round(
@@ -1445,8 +1894,22 @@ def get_incident_briefing(
         prompt_token_count=llm_result["prompt_token_count"],
         response_token_count=llm_result["response_token_count"],
     )
+    snapshot = BriefingSnapshot(
+        incident_id=incident.id,
+        model_name=str(llm_result["model_name"]),
+        briefing=briefing,
+        evidence_sources_json=json.dumps(
+            evidence_sources,
+            default=str,
+        ),
+        unsupported_reference_ids_json=json.dumps(
+            evidence_validation["unsupported_reference_ids"],
+        ),
+        grounding_status=grounding_status,
+    )
 
     db.add(success_log)
+    db.add(snapshot)
     db.commit()
 
     return {
@@ -1456,6 +1919,62 @@ def get_incident_briefing(
         "evidence_validation": evidence_validation,
         "grounding_status": grounding_status,
     }
+
+
+def _parse_json_list(raw_value: str) -> list:
+    try:
+        value = json.loads(raw_value)
+    except (TypeError, ValueError):
+        return []
+
+    return value if isinstance(value, list) else []
+
+
+@app.get(
+    "/incidents/{incident_id}/briefings",
+    response_model=list[BriefingSnapshotResponse],
+)
+def list_incident_briefing_history(
+    incident_id: UUID,
+    limit: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+) -> list[dict[str, object]]:
+    incident = db.get(Incident, incident_id)
+
+    if incident is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Incident not found.",
+        )
+
+    snapshots = list(
+        db.scalars(
+            select(BriefingSnapshot)
+            .where(BriefingSnapshot.incident_id == incident_id)
+            .order_by(BriefingSnapshot.created_at.desc())
+            .limit(limit)
+        ).all()
+    )
+
+    return [
+        {
+            "id": snapshot.id,
+            "incident_id": snapshot.incident_id,
+            "model_name": snapshot.model_name,
+            "briefing": snapshot.briefing,
+            "evidence_sources": _parse_json_list(
+                snapshot.evidence_sources_json,
+            ),
+            "unsupported_reference_ids": _parse_json_list(
+                snapshot.unsupported_reference_ids_json,
+            ),
+            "grounding_status": snapshot.grounding_status,
+            "created_at": snapshot.created_at,
+        }
+        for snapshot in snapshots
+    ]
+
 
 @app.get(
     "/incidents/{incident_id}/llm-generation-logs",
@@ -1557,7 +2076,9 @@ def list_engineer_notifications(
         default=None,
         alias="status",
     ),
+    limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
 ) -> list[EngineerNotification]:
     statement = select(EngineerNotification)
 
@@ -1568,7 +2089,7 @@ def list_engineer_notifications(
 
     statement = statement.order_by(
         EngineerNotification.created_at.desc()
-    )
+    ).limit(limit)
 
     return list(db.scalars(statement).all())
 
@@ -1579,6 +2100,7 @@ def list_engineer_notifications(
 def mark_engineer_notification_as_read(
     notification_id: UUID,
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
 ) -> EngineerNotification:
     notification = db.get(
         EngineerNotification,
@@ -1622,17 +2144,42 @@ async def receive_slack_events(
             detail="Invalid Slack request signature.",
         )
 
-    payload = json.loads(raw_body)
+    try:
+        payload = json.loads(raw_body)
+    except json.JSONDecodeError as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid Slack event payload.",
+        ) from error
+
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid Slack event payload.",
+        )
 
     if payload.get("type") == "url_verification":
+        challenge = payload.get("challenge")
+
+        if not challenge:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Missing Slack challenge value.",
+            )
+
         return {
-            "challenge": payload["challenge"],
+            "challenge": challenge,
         }
 
     if payload.get("type") == "event_callback":
-        acknowledge_eyes_reaction(
-            db=db,
-            event=payload.get("event", {}),
-        )
+        event = payload.get("event")
+
+        if not isinstance(event, dict):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid Slack event body.",
+            )
+
+        acknowledge_eyes_reaction(db=db, event=event)
 
     return {"ok": True}

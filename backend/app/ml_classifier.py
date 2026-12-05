@@ -1,21 +1,49 @@
+import json
+import os
 from functools import lru_cache
 from pathlib import Path
 
 import joblib
-import json
 
-MODEL_PATH = Path("/app/artifacts/incident_classifier.joblib")
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+
+
+def get_artifact_dir() -> Path:
+    """Resolve the model directory for Docker, local runs, and tests."""
+
+    configured_dir = os.getenv("MODEL_ARTIFACT_DIR", "").strip()
+
+    if configured_dir:
+        return Path(configured_dir)
+
+    docker_artifact_dir = Path("/app/artifacts")
+
+    if docker_artifact_dir.exists():
+        return docker_artifact_dir
+
+    return BACKEND_DIR / "artifacts"
+
+
+def get_model_path() -> Path:
+    return get_artifact_dir() / "incident_classifier.joblib"
+
+
+def get_metadata_path() -> Path:
+    return get_artifact_dir() / "incident_classifier_metadata.json"
 
 
 @lru_cache
 def load_models() -> dict:
-    if not MODEL_PATH.exists():
+    model_path = get_model_path()
+
+    if not model_path.exists():
         raise FileNotFoundError(
             "Incident classifier model was not found. "
             "Run the training script first."
         )
 
-    return joblib.load(MODEL_PATH)
+    return joblib.load(model_path)
 
 
 def build_incident_text(
@@ -58,16 +86,14 @@ def predict_incident(
         "severity_confidence": round(severity_confidence, 4),
     }
 
-METADATA_PATH = Path(
-    "/app/artifacts/incident_classifier_metadata.json"
-)
-
 
 def get_model_metadata() -> dict:
-    if not METADATA_PATH.exists():
+    metadata_path = get_metadata_path()
+
+    if not metadata_path.exists():
         raise FileNotFoundError(
             "Incident classifier metadata was not found. "
             "Run the training script first."
         )
 
-    return json.loads(METADATA_PATH.read_text(encoding="utf-8"))
+    return json.loads(metadata_path.read_text(encoding="utf-8"))

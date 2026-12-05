@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "./App.css";
 import {
   clearAccessToken,
@@ -6,14 +6,25 @@ import {
   getAccessToken,
   getCorrelationTimeline,
   getCurrentUser,
+  getEngineerNotifications,
+  getFixMemory,
+  getFixMemoryInsights,
+  getIncident,
+  getIncidentBriefing,
+  getIncidentBriefingHistory,
+  getIncidentReviews,
   getIncidents,
   getIncidentAnalytics,
   getRecommendations,
   getResolutionHistory,
+  getReviewQueue,
   getSimilarIncidents,
   loginUser,
+  markEngineerNotificationRead,
+  recordFixMemoryReuse,
   registerUser,
   resolveIncident,
+  submitIncidentReview,
 } from "./api";
 
 const initialReportForm = {
@@ -33,6 +44,34 @@ const initialAuthForm = {
   password: "",
 };
 
+const initialReviewForm = {
+  decision: "approved",
+  review_note: "",
+  actual_category: "",
+  actual_severity: "",
+};
+
+const INCIDENT_PAGE_SIZE = 8;
+
+const severityOptions = [
+  "unknown",
+  "low",
+  "medium",
+  "high",
+  "critical",
+];
+
+const categoryOptions = [
+  "application_error",
+  "authentication",
+  "database",
+  "network",
+];
+
+function formatLabel(value) {
+  return (value || "").replaceAll("_", " ");
+}
+
 function formatDate(value) {
   if (!value) {
     return "Not available";
@@ -43,6 +82,18 @@ function formatDate(value) {
 
 function formatSlaStatus(value) {
   return (value || "on_track").replace("_", " ");
+}
+
+function formatRecurrenceStatus(value) {
+  if (value === "chronic") {
+    return "Recurring problem";
+  }
+
+  if (value === "repeat") {
+    return "Seen before";
+  }
+
+  return "New problem";
 }
 
 function formatResolutionTime(minutes) {
@@ -90,11 +141,16 @@ function App() {
   );
 
   const [incidents, setIncidents] = useState([]);
+  const [incidentTotal, setIncidentTotal] = useState(0);
+  const [serviceOptions, setServiceOptions] = useState([]);
   const [workspaceState, setWorkspaceState] = useState("idle");
   const [workspaceError, setWorkspaceError] = useState("");
   const [analytics, setAnalytics] = useState(null);
   const [analyticsState, setAnalyticsState] = useState("idle");
   const [analyticsError, setAnalyticsError] = useState("");
+  const [fixMemoryInsights, setFixMemoryInsights] = useState(null);
+  const [insightsState, setInsightsState] = useState("idle");
+  const [insightsError, setInsightsError] = useState("");
   const [resolutionHistory, setResolutionHistory] = useState([]);
   const [historyState, setHistoryState] = useState("idle");
   const [historyError, setHistoryError] = useState("");
@@ -109,6 +165,16 @@ function App() {
   const [similarIncidents, setSimilarIncidents] = useState([]);
   const [correlations, setCorrelations] = useState([]);
   const [recommendations, setRecommendations] = useState([]);
+  const [fixMemory, setFixMemory] = useState(null);
+  const [fixMemoryState, setFixMemoryState] = useState("idle");
+  const [fixMemoryError, setFixMemoryError] = useState("");
+  const [reuseState, setReuseState] = useState("idle");
+  const [reuseError, setReuseError] = useState("");
+  const fixMemoryRequestRef = useRef(0);
+  const detailsRequestRef = useRef(0);
+  const selectedIncidentIdRef = useRef(null);
+  const incidentRequestRef = useRef(0);
+  const searchTimerRef = useRef(null);
 
   const [resolutionForm, setResolutionForm] = useState(
     initialResolutionForm,
@@ -116,7 +182,47 @@ function App() {
   const [resolutionState, setResolutionState] = useState("idle");
   const [resolutionError, setResolutionError] = useState("");
 
+  const [briefing, setBriefing] = useState(null);
+  const [briefingState, setBriefingState] = useState("idle");
+  const [briefingError, setBriefingError] = useState("");
+  const briefingRequestRef = useRef(0);
+
+  const [reviewQueue, setReviewQueue] = useState([]);
+  const [queueState, setQueueState] = useState("idle");
+  const [queueError, setQueueError] = useState("");
+
+  const [reviews, setReviews] = useState([]);
+  const [reviewsState, setReviewsState] = useState("idle");
+  const [reviewsError, setReviewsError] = useState("");
+  const [reviewForm, setReviewForm] = useState(initialReviewForm);
+  const [reviewState, setReviewState] = useState("idle");
+  const [reviewError, setReviewError] = useState("");
+  const reviewsRequestRef = useRef(0);
+
+  const [incidentPage, setIncidentPage] = useState(1);
+
+  const [briefingHistory, setBriefingHistory] = useState([]);
+  const [briefingHistoryState, setBriefingHistoryState] = useState(
+    "idle",
+  );
+  const [briefingHistoryError, setBriefingHistoryError] = useState("");
+  const briefingHistoryRequestRef = useRef(0);
+
+  const [notifications, setNotifications] = useState([]);
+  const [notificationsState, setNotificationsState] = useState("idle");
+  const [notificationsError, setNotificationsError] = useState("");
+  const [notificationPanelOpen, setNotificationPanelOpen] = useState(
+    false,
+  );
+  const [notificationActionId, setNotificationActionId] = useState(
+    null,
+  );
+  const notificationCenterRef = useRef(null);
+
   const isEngineer = currentUser?.role === "engineer";
+  const unreadNotificationCount = notifications.filter(
+    (notification) => notification.status === "pending",
+  ).length;
 
   useEffect(() => {
     if (!getAccessToken()) {
@@ -136,10 +242,21 @@ function App() {
 
   useEffect(() => {
     function handleExpiredSession() {
+      selectedIncidentIdRef.current = null;
       setCurrentUser(null);
       setActiveView("report");
       setIncidents([]);
       setSelectedIncident(null);
+      setFixMemory(null);
+      setBriefing(null);
+      setBriefingHistory([]);
+      setBriefingHistoryState("idle");
+      setBriefingHistoryError("");
+      setReviews([]);
+      setReviewQueue([]);
+      setNotifications([]);
+      setNotificationsState("idle");
+      setNotificationPanelOpen(false);
       setAuthMode("login");
       setAuthError(
         "Your session expired. Please sign in again.",
@@ -160,16 +277,105 @@ function App() {
     };
   }, []);
 
-  async function loadIncidents() {
-    setWorkspaceState("loading");
+  useEffect(() => {
+    if (!notificationPanelOpen) {
+      return;
+    }
+
+    function handlePointerDown(event) {
+      if (
+        notificationCenterRef.current
+        && !notificationCenterRef.current.contains(event.target)
+      ) {
+        setNotificationPanelOpen(false);
+      }
+    }
+
+    function handleKeyDown(event) {
+      if (event.key === "Escape") {
+        setNotificationPanelOpen(false);
+      }
+    }
+
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [notificationPanelOpen]);
+
+  useEffect(() => {
+    if (currentUser?.role !== "engineer") {
+      return undefined;
+    }
+
+    let cancelled = false;
+
+    getEngineerNotifications()
+      .then((loadedNotifications) => {
+        if (cancelled) {
+          return;
+        }
+
+        setNotifications(loadedNotifications);
+        setNotificationsState("ready");
+      })
+      .catch((error) => {
+        if (cancelled) {
+          return;
+        }
+
+        setNotificationsError(error.message);
+        setNotificationsState("error");
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser]);
+
+  async function loadIncidents(overrides = {}) {
+    const nextPage = overrides.page ?? incidentPage;
+    const nextSearch = overrides.search ?? searchText;
+    const nextStatus = overrides.status ?? statusFilter;
+    const nextSeverity = overrides.severity ?? severityFilter;
+    const nextService = overrides.service ?? serviceFilter;
+    const nextSla = overrides.sla ?? slaFilter;
+    const requestId = incidentRequestRef.current + 1;
+    incidentRequestRef.current = requestId;
+
+    if (workspaceState !== "ready") {
+      setWorkspaceState("loading");
+    }
+
     setWorkspaceError("");
 
     try {
-      const loadedIncidents = await getIncidents();
+      const result = await getIncidents({
+        limit: INCIDENT_PAGE_SIZE,
+        offset: (nextPage - 1) * INCIDENT_PAGE_SIZE,
+        search: nextSearch,
+        status: nextStatus,
+        severity: nextSeverity,
+        serviceName: nextService,
+        slaStatus: nextSla,
+      });
 
-      setIncidents(loadedIncidents);
+      if (requestId !== incidentRequestRef.current) {
+        return;
+      }
+
+      setIncidents(result.items);
+      setIncidentTotal(result.total);
+      setServiceOptions(result.services);
       setWorkspaceState("ready");
     } catch (error) {
+      if (requestId !== incidentRequestRef.current) {
+        return;
+      }
+
       setWorkspaceError(error.message);
       setWorkspaceState("error");
     }
@@ -205,56 +411,387 @@ function App() {
     }
   }
 
-  const serviceOptions = useMemo(() => {
-    return [...new Set(
-      incidents.map((incident) => incident.service_name),
-    )].sort();
-  }, [incidents]);
+  async function loadFixMemoryInsights() {
+    setInsightsState("loading");
+    setInsightsError("");
 
-  const filteredIncidents = useMemo(() => {
-    const normalizedSearch = searchText.trim().toLowerCase();
+    try {
+      const insights = await getFixMemoryInsights();
 
-    return incidents.filter((incident) => {
-      const incidentText = [
-        incident.title,
-        incident.description,
-        incident.service_name,
-      ].join(" ").toLowerCase();
+      setFixMemoryInsights(insights);
+      setInsightsState("ready");
+    } catch (error) {
+      setInsightsError(error.message);
+      setInsightsState("error");
+    }
+  }
 
-      const matchesSearch = !normalizedSearch
-        || incidentText.includes(normalizedSearch);
+  async function loadFixMemory(incidentId) {
+    const requestId = fixMemoryRequestRef.current + 1;
+    fixMemoryRequestRef.current = requestId;
+    setFixMemoryState("loading");
+    setFixMemoryError("");
 
-      const matchesStatus = statusFilter === "all"
-        || incident.status === statusFilter;
+    try {
+      const memory = await getFixMemory(incidentId);
 
-      const matchesSeverity = severityFilter === "all"
-        || (
-          incident.predicted_severity
-          || incident.severity
-        ) === severityFilter;
+      if (requestId !== fixMemoryRequestRef.current) {
+        return;
+      }
 
-      const matchesService = serviceFilter === "all"
-        || incident.service_name === serviceFilter;
+      setFixMemory(memory);
+      setFixMemoryState("ready");
+    } catch (error) {
+      if (requestId !== fixMemoryRequestRef.current) {
+        return;
+      }
 
-      const matchesSla = slaFilter === "all"
-        || incident.sla_status === slaFilter;
+      setFixMemoryError(error.message);
+      setFixMemoryState("error");
+    }
+  }
 
-      return (
-        matchesSearch
-        && matchesStatus
-        && matchesSeverity
-        && matchesService
-        && matchesSla
-      );
+  async function loadReviewQueue() {
+    setQueueState("loading");
+    setQueueError("");
+
+    try {
+      const queue = await getReviewQueue();
+
+      setReviewQueue(queue);
+      setQueueState("ready");
+    } catch (error) {
+      setQueueError(error.message);
+      setQueueState("error");
+    }
+  }
+
+  async function loadIncidentReviews(incidentId) {
+    const requestId = reviewsRequestRef.current + 1;
+    reviewsRequestRef.current = requestId;
+    setReviewsState("loading");
+    setReviewsError("");
+
+    try {
+      const history = await getIncidentReviews(incidentId);
+
+      if (
+        requestId !== reviewsRequestRef.current
+        || selectedIncidentIdRef.current !== incidentId
+      ) {
+        return;
+      }
+
+      setReviews(history);
+      setReviewsState("ready");
+    } catch (error) {
+      if (
+        requestId !== reviewsRequestRef.current
+        || selectedIncidentIdRef.current !== incidentId
+      ) {
+        return;
+      }
+
+      setReviewsError(error.message);
+      setReviewsState("error");
+    }
+  }
+
+  async function loadBriefing() {
+    if (!selectedIncident) {
+      return;
+    }
+
+    const incidentId = selectedIncident.id;
+    const requestId = briefingRequestRef.current + 1;
+    briefingRequestRef.current = requestId;
+    setBriefingState("loading");
+    setBriefingError("");
+
+    try {
+      const result = await getIncidentBriefing(incidentId);
+
+      if (
+        requestId !== briefingRequestRef.current
+        || selectedIncidentIdRef.current !== incidentId
+      ) {
+        return;
+      }
+
+      setBriefing(result);
+      setBriefingState("ready");
+      loadBriefingHistory(incidentId);
+    } catch (error) {
+      if (
+        requestId !== briefingRequestRef.current
+        || selectedIncidentIdRef.current !== incidentId
+      ) {
+        return;
+      }
+
+      setBriefingError(error.message);
+      setBriefingState("error");
+    }
+  }
+
+  async function loadBriefingHistory(incidentId) {
+    const requestId = briefingHistoryRequestRef.current + 1;
+    briefingHistoryRequestRef.current = requestId;
+    setBriefingHistoryState("loading");
+    setBriefingHistoryError("");
+
+    try {
+      const history = await getIncidentBriefingHistory(incidentId);
+
+      if (
+        requestId !== briefingHistoryRequestRef.current
+        || selectedIncidentIdRef.current !== incidentId
+      ) {
+        return;
+      }
+
+      setBriefingHistory(history);
+      setBriefingHistoryState("ready");
+    } catch (error) {
+      if (
+        requestId !== briefingHistoryRequestRef.current
+        || selectedIncidentIdRef.current !== incidentId
+      ) {
+        return;
+      }
+
+      setBriefingHistoryError(error.message);
+      setBriefingHistoryState("error");
+    }
+  }
+
+  async function loadNotifications() {
+    setNotificationsState("loading");
+    setNotificationsError("");
+
+    try {
+      const loadedNotifications = await getEngineerNotifications();
+
+      setNotifications(loadedNotifications);
+      setNotificationsState("ready");
+    } catch (error) {
+      setNotificationsError(error.message);
+      setNotificationsState("error");
+    }
+  }
+
+  function markNotificationLocallyRead(notificationId) {
+    setNotifications((currentNotifications) => {
+      return currentNotifications.map((notification) => {
+        return notification.id === notificationId
+          ? {
+            ...notification,
+            status: "read",
+            read_at: notification.read_at
+              || new Date().toISOString(),
+          }
+          : notification;
+      });
     });
-  }, [
-    incidents,
-    searchText,
-    statusFilter,
-    severityFilter,
-    serviceFilter,
-    slaFilter,
-  ]);
+  }
+
+  async function markAllNotificationsRead() {
+    const unread = notifications.filter((notification) => {
+      return notification.status === "pending";
+    });
+
+    if (unread.length === 0) {
+      return;
+    }
+
+    setNotificationActionId("all");
+    setNotificationsError("");
+
+    try {
+      await Promise.all(
+        unread.map((notification) => {
+          return markEngineerNotificationRead(notification.id);
+        }),
+      );
+      setNotifications((currentNotifications) => {
+        return currentNotifications.map((notification) => {
+          return notification.status === "pending"
+            ? {
+              ...notification,
+              status: "read",
+              read_at: new Date().toISOString(),
+            }
+            : notification;
+        });
+      });
+    } catch (error) {
+      setNotificationsError(error.message);
+    } finally {
+      setNotificationActionId(null);
+    }
+  }
+
+  async function openNotification(notification) {
+    setNotificationActionId(notification.id);
+    setNotificationsError("");
+
+    try {
+      if (notification.status === "pending") {
+        await markEngineerNotificationRead(notification.id);
+        markNotificationLocallyRead(notification.id);
+      }
+
+      let incident = incidents.find((row) => {
+        return row.id === notification.incident_id;
+      });
+
+      if (!incident) {
+        incident = await getIncident(notification.incident_id);
+        loadIncidents();
+      }
+
+      setNotificationPanelOpen(false);
+      setActiveView("workspace");
+      selectIncident(incident);
+    } catch (error) {
+      setNotificationsError(error.message);
+    } finally {
+      setNotificationActionId(null);
+    }
+  }
+
+  function updateReviewField(event) {
+    const { name, value } = event.target;
+
+    setReviewForm((currentForm) => ({
+      ...currentForm,
+      [name]: value,
+    }));
+  }
+
+  async function submitReview(event) {
+    event.preventDefault();
+
+    if (!selectedIncident) {
+      return;
+    }
+
+    const incidentId = selectedIncident.id;
+    const keepsReviewOpen = (
+      reviewForm.decision === "needs_investigation"
+    );
+    const payload = {
+      decision: reviewForm.decision,
+    };
+    const reviewNote = reviewForm.review_note.trim();
+
+    if (reviewNote) {
+      payload.review_note = reviewNote;
+    }
+
+    if (reviewForm.actual_category) {
+      payload.actual_category = reviewForm.actual_category;
+    }
+
+    if (reviewForm.actual_severity) {
+      payload.actual_severity = reviewForm.actual_severity;
+    }
+
+    setReviewState("submitting");
+    setReviewError("");
+
+    try {
+      await submitIncidentReview(incidentId, payload);
+
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
+      setReviewForm(initialReviewForm);
+      setReviewState("success");
+      setSelectedIncident((currentIncident) => {
+        if (!currentIncident || currentIncident.id !== incidentId) {
+          return currentIncident;
+        }
+
+        return {
+          ...currentIncident,
+          human_review_required: keepsReviewOpen,
+        };
+      });
+      setIncidents((currentIncidents) => {
+        return currentIncidents.map((incident) => {
+          return incident.id === incidentId
+            ? {
+              ...incident,
+              human_review_required: keepsReviewOpen,
+            }
+            : incident;
+        });
+      });
+      setReviewQueue((currentQueue) => {
+        return keepsReviewOpen
+          ? currentQueue
+          : currentQueue.filter((incident) => {
+            return incident.id !== incidentId;
+          });
+      });
+
+      loadIncidentReviews(incidentId);
+      loadReviewQueue();
+    } catch (error) {
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
+      setReviewError(error.message);
+      setReviewState("error");
+    }
+  }
+
+  const incidentPageCount = Math.max(
+    1,
+    Math.ceil(incidentTotal / INCIDENT_PAGE_SIZE),
+  );
+  const visibleIncidentPage = Math.min(
+    incidentPage,
+    incidentPageCount,
+  );
+  const hasActiveIncidentFilters = Boolean(
+    searchText.trim(),
+  )
+    || statusFilter !== "all"
+    || severityFilter !== "all"
+    || serviceFilter !== "all"
+    || slaFilter !== "all";
+
+  function goToIncidentPage(page) {
+    window.clearTimeout(searchTimerRef.current);
+    setIncidentPage(page);
+    loadIncidents({ page });
+  }
+
+  function applyIncidentFilters(overrides = {}) {
+    window.clearTimeout(searchTimerRef.current);
+    setIncidentPage(1);
+    loadIncidents({ page: 1, ...overrides });
+  }
+
+  function handleSearchChange(event) {
+    const value = event.target.value;
+    setSearchText(value);
+    setIncidentPage(1);
+    window.clearTimeout(searchTimerRef.current);
+    searchTimerRef.current = window.setTimeout(() => {
+      loadIncidents({ page: 1, search: value });
+    }, 250);
+  }
+
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(searchTimerRef.current);
+    };
+  }, []);
 
   function updateAuthField(event) {
     const { name, value } = event.target;
@@ -328,6 +865,7 @@ function App() {
         loadIncidents();
         loadAnalytics();
         loadResolutionHistory();
+        loadFixMemoryInsights();
       }
 
       setAuthForm(initialAuthForm);
@@ -340,10 +878,21 @@ function App() {
 
   function logout() {
     clearAccessToken();
+    selectedIncidentIdRef.current = null;
     setCurrentUser(null);
     setActiveView("report");
     setIncidents([]);
     setSelectedIncident(null);
+    setFixMemory(null);
+    setBriefing(null);
+    setBriefingHistory([]);
+    setBriefingHistoryState("idle");
+    setBriefingHistoryError("");
+    setReviews([]);
+    setReviewQueue([]);
+    setNotifications([]);
+    setNotificationsState("idle");
+    setNotificationPanelOpen(false);
     setSubmittedIncident(null);
     setAuthForm(initialAuthForm);
     setAuthError("");
@@ -375,10 +924,35 @@ function App() {
   }
 
   async function selectIncident(incident) {
+    const requestId = detailsRequestRef.current + 1;
+    detailsRequestRef.current = requestId;
+    fixMemoryRequestRef.current += 1;
+    selectedIncidentIdRef.current = incident.id;
+
     setSelectedIncident(incident);
     setResolutionForm(initialResolutionForm);
     setResolutionState("idle");
     setResolutionError("");
+    setFixMemory(null);
+    setFixMemoryState("idle");
+    setFixMemoryError("");
+    setReuseState("idle");
+    setReuseError("");
+    briefingRequestRef.current += 1;
+    reviewsRequestRef.current += 1;
+    briefingHistoryRequestRef.current += 1;
+    setBriefing(null);
+    setBriefingState("idle");
+    setBriefingError("");
+    setBriefingHistory([]);
+    setBriefingHistoryState("idle");
+    setBriefingHistoryError("");
+    setReviews([]);
+    setReviewsState("idle");
+    setReviewsError("");
+    setReviewForm(initialReviewForm);
+    setReviewState("idle");
+    setReviewError("");
     setDetailsState("loading");
 
     if (!isEngineer) {
@@ -401,12 +975,70 @@ function App() {
         getRecommendations(incident.id),
       ]);
 
+      if (requestId !== detailsRequestRef.current) {
+        return;
+      }
+
       setSimilarIncidents(similar);
       setCorrelations(correlationTimeline);
       setRecommendations(remediationRecommendations);
       setDetailsState("ready");
     } catch {
+      if (requestId !== detailsRequestRef.current) {
+        return;
+      }
+
       setDetailsState("error");
+    }
+
+    loadFixMemory(incident.id);
+    loadIncidentReviews(incident.id);
+    loadBriefingHistory(incident.id);
+  }
+
+  async function useKnownFix() {
+    if (!selectedIncident || !fixMemory?.known_fix) {
+      return;
+    }
+
+    const incidentId = selectedIncident.id;
+    const sourceIncidentId = fixMemory.known_fix.incident_id;
+
+    setReuseState("submitting");
+    setReuseError("");
+    setResolutionForm({
+      resolution_note: fixMemory.known_fix.resolution_note,
+    });
+
+    try {
+      const reuse = await recordFixMemoryReuse(
+        incidentId,
+        sourceIncidentId,
+      );
+
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
+      setFixMemory((currentMemory) => {
+        if (!currentMemory) {
+          return currentMemory;
+        }
+
+        return {
+          ...currentMemory,
+          reuse_count: reuse.reuse_count,
+          previously_reused: true,
+        };
+      });
+      setReuseState("success");
+    } catch (error) {
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
+      setReuseError(error.message);
+      setReuseState("error");
     }
   }
 
@@ -417,16 +1049,17 @@ function App() {
       return;
     }
 
+    const incidentId = selectedIncident.id;
+
     setResolutionState("submitting");
     setResolutionError("");
 
     try {
       const resolvedIncident = await resolveIncident(
-        selectedIncident.id,
+        incidentId,
         resolutionForm,
       );
 
-      setSelectedIncident(resolvedIncident);
       setIncidents((currentIncidents) => {
         return currentIncidents.map((incident) => {
           return incident.id === resolvedIncident.id
@@ -434,9 +1067,21 @@ function App() {
             : incident;
         });
       });
+
+      // Do not overwrite a different incident the engineer selected while
+      // the resolve request was in flight.
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
+      setSelectedIncident(resolvedIncident);
       setResolutionForm(initialResolutionForm);
       setResolutionState("success");
     } catch (error) {
+      if (selectedIncidentIdRef.current !== incidentId) {
+        return;
+      }
+
       setResolutionError(error.message);
       setResolutionState("error");
     }
@@ -449,6 +1094,9 @@ function App() {
     if (isEngineer) {
       loadAnalytics();
       loadResolutionHistory();
+      loadFixMemoryInsights();
+      loadReviewQueue();
+      loadNotifications();
     }
   }
 
@@ -571,6 +1219,139 @@ function App() {
             <span>{currentUser.role}</span>
           </div>
 
+          {isEngineer && (
+            <div
+              className="notification-center"
+              ref={notificationCenterRef}
+            >
+              <button
+                className={
+                  unreadNotificationCount > 0
+                    ? "notification-button notification-has-unread"
+                    : "notification-button"
+                }
+                type="button"
+                aria-label={
+                  unreadNotificationCount > 0
+                    ? `Notifications, ${unreadNotificationCount} unread`
+                    : "Notifications"
+                }
+                aria-expanded={notificationPanelOpen}
+                onClick={() => {
+                  if (
+                    !notificationPanelOpen
+                    && notificationsState === "idle"
+                  ) {
+                    loadNotifications();
+                  }
+
+                  setNotificationPanelOpen((isOpen) => !isOpen);
+                }}
+              >
+                <span aria-hidden="true">🔔</span>
+                {unreadNotificationCount > 0 && (
+                  <span className="notification-badge">
+                    {unreadNotificationCount > 99
+                      ? "99+"
+                      : unreadNotificationCount}
+                  </span>
+                )}
+              </button>
+
+              {notificationPanelOpen && (
+                <section
+                  className="notification-panel"
+                  aria-label="Engineer notifications"
+                >
+                  <div className="notification-panel-heading">
+                    <div>
+                      <strong>Notifications</strong>
+                      <span>
+                        {unreadNotificationCount} unread
+                      </span>
+                    </div>
+
+                    <button
+                      className="link-button"
+                      type="button"
+                      onClick={markAllNotificationsRead}
+                      disabled={
+                        unreadNotificationCount === 0
+                        || notificationActionId === "all"
+                      }
+                    >
+                      {notificationActionId === "all"
+                        ? "Marking..."
+                        : "Mark all read"}
+                    </button>
+                  </div>
+
+                  {notificationsError && (
+                    <p className="error-message">
+                      {notificationsError}
+                    </p>
+                  )}
+
+                  {notificationsState === "loading"
+                    && notifications.length === 0 && (
+                    <p className="empty-note">
+                      Loading notifications...
+                    </p>
+                  )}
+
+                  {notificationsState === "ready"
+                    && notifications.length === 0 && (
+                    <p className="empty-note">
+                      No engineer notifications yet.
+                    </p>
+                  )}
+
+                  {notifications.length > 0 && (
+                    <ul className="notification-list">
+                      {notifications.map((notification) => (
+                        <li key={notification.id}>
+                          <button
+                            className={
+                              notification.status === "pending"
+                                ? "notification-item unread"
+                                : "notification-item"
+                            }
+                            type="button"
+                            onClick={() => {
+                              openNotification(notification);
+                            }}
+                            disabled={
+                              notificationActionId
+                              === notification.id
+                            }
+                          >
+                            <span
+                              className="notification-dot"
+                              aria-hidden="true"
+                            />
+                            <span className="notification-copy">
+                              <strong>
+                                {notification.message}
+                              </strong>
+                              <span>
+                                {formatDate(
+                                  notification.created_at,
+                                )}
+                                {notification.status === "pending"
+                                  ? " · Unread"
+                                  : ""}
+                              </span>
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              )}
+            </div>
+          )}
+
           <nav className="view-tabs" aria-label="Application views">
             <button
               className={
@@ -669,6 +1450,7 @@ function App() {
                   + "happened instead."
                 }
                 minLength="10"
+                maxLength="5000"
                 required
               />
 
@@ -771,6 +1553,7 @@ function App() {
                   onClick={() => {
                     loadAnalytics();
                     loadResolutionHistory();
+                    loadFixMemoryInsights();
                   }}
                 >
                   Refresh analytics
@@ -847,7 +1630,148 @@ function App() {
                       ))}
                     </section>
                   </div>
+
+                  <div className="fix-memory-insights">
+                    <div className="insights-heading">
+                      <div>
+                        <p className="eyebrow">
+                          Knowledge reuse
+                        </p>
+                        <h4>Fix memory coverage</h4>
+                      </div>
+                      <span>
+                        {insightsState === "loading"
+                          ? "Loading..."
+                          : "Live"}
+                      </span>
+                    </div>
+
+                    {insightsState === "error" && (
+                      <p className="error-message">
+                        {insightsError}
+                      </p>
+                    )}
+
+                    {insightsState === "ready"
+                      && fixMemoryInsights && (
+                      <>
+                        <div className="insight-metrics">
+                          <div>
+                            <strong>
+                              {fixMemoryInsights.coverage_percent}%
+                            </strong>
+                            <span>
+                              of resolved incidents have a reusable fix
+                            </span>
+                          </div>
+                          <div>
+                            <strong>
+                              {fixMemoryInsights.memories_available}
+                            </strong>
+                            <span>fix memories available</span>
+                          </div>
+                          <div>
+                            <strong>
+                              {fixMemoryInsights.total_reuses}
+                            </strong>
+                            <span>fixes reused by engineers</span>
+                          </div>
+                        </div>
+
+                        {fixMemoryInsights.top_fixes.length > 0 ? (
+                          <ul className="insight-list">
+                            {fixMemoryInsights.top_fixes.map(
+                              (fix) => (
+                                <li key={fix.incident_id}>
+                                  <div>
+                                    <strong>{fix.title}</strong>
+                                    <span>{fix.service_name}</span>
+                                  </div>
+                                  <strong>
+                                    {fix.reuse_count}x
+                                  </strong>
+                                </li>
+                              ),
+                            )}
+                          </ul>
+                        ) : (
+                          <p className="empty-note">
+                            No fixes have been reused yet. Open an
+                            incident to try Fix Memory.
+                          </p>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </>
+              )}
+            </section>
+          )}
+
+          {isEngineer && (
+            <section className="review-queue-section">
+              <div className="analytics-heading">
+                <div>
+                  <p className="eyebrow">Human in the loop</p>
+                  <h3>Review queue</h3>
+                </div>
+
+                <button
+                  className="secondary-button"
+                  type="button"
+                  onClick={loadReviewQueue}
+                >
+                  Refresh queue
+                </button>
+              </div>
+
+              {queueState === "loading" && (
+                <p className="state-message">
+                  Loading review queue...
+                </p>
+              )}
+
+              {queueState === "error" && (
+                <p className="error-message">{queueError}</p>
+              )}
+
+              {queueState === "ready"
+                && reviewQueue.length === 0 && (
+                <p className="empty-note">
+                  No incidents are waiting for engineer review.
+                </p>
+              )}
+
+              {queueState === "ready"
+                && reviewQueue.length > 0 && (
+                <ul className="review-queue-list">
+                  {reviewQueue.map((incident) => (
+                    <li key={incident.id}>
+                      <div>
+                        <strong>{incident.title}</strong>
+                        <span>
+                          {incident.service_name}
+                          {" · "}
+                          {incident.predicted_severity
+                            || incident.severity}
+                          {" · "}
+                          {formatDate(incident.created_at)}
+                        </span>
+                        <p>
+                          {incident.triage_reason
+                            || "Engineer review requested."}
+                        </p>
+                      </div>
+                      <button
+                        className="secondary-button"
+                        type="button"
+                        onClick={() => selectIncident(incident)}
+                      >
+                        Open incident
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               )}
             </section>
           )}
@@ -915,9 +1839,7 @@ function App() {
               aria-label="Search incidents"
               type="search"
               value={searchText}
-              onChange={(event) => {
-                setSearchText(event.target.value);
-              }}
+              onChange={handleSearchChange}
               placeholder="Search incidents"
             />
 
@@ -926,10 +1848,14 @@ function App() {
               value={statusFilter}
               onChange={(event) => {
                 setStatusFilter(event.target.value);
+                applyIncidentFilters({
+                  status: event.target.value,
+                });
               }}
             >
               <option value="all">All statuses</option>
               <option value="open">Open</option>
+              <option value="investigating">Investigating</option>
               <option value="resolved">Resolved</option>
             </select>
 
@@ -938,6 +1864,9 @@ function App() {
               value={severityFilter}
               onChange={(event) => {
                 setSeverityFilter(event.target.value);
+                applyIncidentFilters({
+                  severity: event.target.value,
+                });
               }}
             >
               <option value="all">All severities</option>
@@ -952,6 +1881,9 @@ function App() {
               value={serviceFilter}
               onChange={(event) => {
                 setServiceFilter(event.target.value);
+                applyIncidentFilters({
+                  service: event.target.value,
+                });
               }}
             >
               <option value="all">All services</option>
@@ -967,6 +1899,9 @@ function App() {
               value={slaFilter}
               onChange={(event) => {
                 setSlaFilter(event.target.value);
+                applyIncidentFilters({
+                  sla: event.target.value,
+                });
               }}
             >
               <option value="all">All SLA states</option>
@@ -990,18 +1925,20 @@ function App() {
               <section className="incident-table-panel">
                 <div className="panel-title-row">
                   <h3>Incidents</h3>
-                  <span>{filteredIncidents.length} shown</span>
+                  <span>{incidentTotal} matching</span>
                 </div>
 
-                {filteredIncidents.length === 0 ? (
+                {incidentTotal === 0 ? (
                   <div className="empty-incidents">
                     <p className="state-message">
-                      {incidents.length === 0
+                      {!hasActiveIncidentFilters
                         ? "No incidents have been reported from this account."
                         : "No incidents match these filters."}
                     </p>
 
-                    {!isEngineer && incidents.length === 0 && (
+                    {!isEngineer
+                      && incidentTotal === 0
+                      && !hasActiveIncidentFilters && (
                       <button
                         className="primary-button"
                         type="button"
@@ -1024,7 +1961,7 @@ function App() {
                         </tr>
                       </thead>
                       <tbody>
-                        {filteredIncidents.map((incident) => (
+                        {incidents.map((incident) => (
                           <tr
                             key={incident.id}
                             className={
@@ -1032,7 +1969,18 @@ function App() {
                                 ? "selected-row"
                                 : ""
                             }
+                            tabIndex="0"
+                            aria-label={`View ${incident.title}`}
                             onClick={() => selectIncident(incident)}
+                            onKeyDown={(event) => {
+                              if (
+                                event.key === "Enter"
+                                || event.key === " "
+                              ) {
+                                event.preventDefault();
+                                selectIncident(incident);
+                              }
+                            }}
                           >
                             <td>
                               <strong>{incident.title}</strong>
@@ -1072,6 +2020,56 @@ function App() {
                         ))}
                       </tbody>
                     </table>
+                  </div>
+                )}
+
+                {incidentTotal > 0 && (
+                  <div className="pagination-bar">
+                    <span>
+                      Showing{" "}
+                      {(visibleIncidentPage - 1)
+                        * INCIDENT_PAGE_SIZE + 1}
+                      {"–"}
+                      {Math.min(
+                        visibleIncidentPage * INCIDENT_PAGE_SIZE,
+                        incidentTotal,
+                      )}
+                      {" of "}
+                      {incidentTotal}
+                    </span>
+
+                    <div className="pagination-controls">
+                      <button
+                        className="secondary-button"
+                        type="button"
+                        onClick={() => {
+                          goToIncidentPage(
+                            visibleIncidentPage - 1,
+                          );
+                        }}
+                        disabled={visibleIncidentPage === 1}
+                      >
+                        Previous
+                      </button>
+                      <span>
+                        Page {visibleIncidentPage} of{" "}
+                        {incidentPageCount}
+                      </span>
+                      <button
+                        className="secondary-button"
+                        type="button"
+                        onClick={() => {
+                          goToIncidentPage(
+                            visibleIncidentPage + 1,
+                          );
+                        }}
+                        disabled={
+                          visibleIncidentPage === incidentPageCount
+                        }
+                      >
+                        Next
+                      </button>
+                    </div>
                   </div>
                 )}
               </section>
@@ -1189,11 +2187,398 @@ function App() {
 
                     {isEngineer && (
                       <>
+                        <section
+                          className={
+                            "fix-memory-panel recurrence-"
+                            + `${fixMemory?.recurrence_status || "new"}`
+                          }
+                          aria-label="Fix memory and recurrence radar"
+                        >
+                          <div className="fix-memory-heading">
+                            <div>
+                              <p className="eyebrow">Fix memory</p>
+                              <h4>Recurrence radar</h4>
+                            </div>
+
+                            {fixMemoryState === "ready"
+                              && fixMemory && (
+                              <span
+                                className={
+                                  "recurrence-badge recurrence-"
+                                  + `${fixMemory.recurrence_status}`
+                                }
+                              >
+                                {formatRecurrenceStatus(
+                                  fixMemory.recurrence_status,
+                                )}
+                              </span>
+                            )}
+                          </div>
+
+                          {fixMemoryState === "loading" && (
+                            <p className="empty-note">
+                              Searching prior resolutions...
+                            </p>
+                          )}
+
+                          {fixMemoryState === "error" && (
+                            <p className="error-message">
+                              {fixMemoryError}
+                            </p>
+                          )}
+
+                          {fixMemoryState === "ready"
+                            && fixMemory && (
+                            <>
+                              <p className="fix-memory-summary">
+                                {fixMemory.summary}
+                              </p>
+
+                              <div className="fix-memory-metrics">
+                                <div>
+                                  <span>Recurrence risk</span>
+                                  <strong>
+                                    {fixMemory.recurrence_risk_score}/100
+                                  </strong>
+                                </div>
+                                <div>
+                                  <span>Prior matches</span>
+                                  <strong>
+                                    {fixMemory.recurrence_count}
+                                  </strong>
+                                </div>
+                                <div>
+                                  <span>Median prior fix</span>
+                                  <strong>
+                                    {formatResolutionTime(
+                                      fixMemory.median_resolution_minutes,
+                                    )}
+                                  </strong>
+                                </div>
+                                {fixMemory.reuse_count > 0 && (
+                                  <div>
+                                    <span>Fix reused</span>
+                                    <strong>
+                                      {fixMemory.reuse_count}x
+                                    </strong>
+                                  </div>
+                                )}
+                              </div>
+
+                              {fixMemory.known_fix ? (
+                                <article className="known-fix">
+                                  <div className="known-fix-heading">
+                                    <div>
+                                      <span>
+                                        Known fix available
+                                      </span>
+                                      <strong>
+                                        {fixMemory.known_fix.title}
+                                      </strong>
+                                    </div>
+                                    <span>
+                                      {Math.round(
+                                        fixMemory.known_fix
+                                          .similarity_score * 100,
+                                      )}
+                                      % match
+                                    </span>
+                                  </div>
+
+                                  <p className="known-fix-source">
+                                    {fixMemory.known_fix.service_name}
+                                    {" · "}
+                                    Resolved by{" "}
+                                    {fixMemory.known_fix.resolved_by
+                                      || "Unknown engineer"}
+                                    {" · "}
+                                    {formatDate(
+                                      fixMemory.known_fix.resolved_at,
+                                    )}
+                                  </p>
+
+                                  <p className="known-fix-note">
+                                    {
+                                      fixMemory.known_fix
+                                        .resolution_note
+                                    }
+                                  </p>
+
+                                  {fixMemory.known_fix_steps.length
+                                    > 0 && (
+                                    <ol className="known-fix-steps">
+                                      {fixMemory.known_fix_steps.map(
+                                        (step) => (
+                                          <li key={step}>
+                                            {step}
+                                          </li>
+                                        ),
+                                      )}
+                                    </ol>
+                                  )}
+
+                                  {selectedIncident.status
+                                    !== "resolved" && (
+                                    <button
+                                      className="primary-button"
+                                      type="button"
+                                      onClick={useKnownFix}
+                                      disabled={
+                                        reuseState === "submitting"
+                                      }
+                                    >
+                                      {reuseState === "submitting"
+                                        ? "Recording..."
+                                        : "Use this fix"}
+                                    </button>
+                                  )}
+
+                                  {reuseState === "success" && (
+                                    <p className="success-message">
+                                      Fix copied into the resolution
+                                      note. Confirm it before resolving.
+                                    </p>
+                                  )}
+
+                                  {reuseState === "error" && (
+                                    <p className="error-message">
+                                      {reuseError}
+                                    </p>
+                                  )}
+                                </article>
+                              ) : (
+                                <p className="empty-note">
+                                  No known fix yet. Resolve this
+                                  incident and it becomes reusable
+                                  memory for the next engineer.
+                                </p>
+                              )}
+
+                              {fixMemory.matches.length > 1 && (
+                                <ul className="fix-memory-matches">
+                                  {fixMemory.matches
+                                    .slice(1, 4)
+                                    .map((match) => (
+                                      <li key={match.incident_id}>
+                                        <div>
+                                          <strong>
+                                            {match.title}
+                                          </strong>
+                                          <span>
+                                            {match.service_name}
+                                            {" · "}
+                                            {match.resolved_by
+                                              || "Unknown engineer"}
+                                          </span>
+                                        </div>
+                                        <span>
+                                          {Math.round(
+                                            match.similarity_score
+                                              * 100,
+                                          )}
+                                          % match
+                                        </span>
+                                      </li>
+                                    ))}
+                                </ul>
+                              )}
+                            </>
+                          )}
+                        </section>
+
+                        <section className="evidence-section briefing-section">
+                          <div className="briefing-heading">
+                            <h4>Grounded briefing</h4>
+                            {briefingState === "ready"
+                              && briefing && (
+                              <span
+                                className={
+                                  "grounding-badge grounding-"
+                                  + briefing.grounding_status
+                                }
+                              >
+                                {briefing.grounding_status}
+                              </span>
+                            )}
+                          </div>
+
+                          {briefingState === "idle" && (
+                            <>
+                              <p>
+                                Generate an evidence-grounded summary
+                                with Gemini. Only this incident&apos;s
+                                saved evidence is supplied.
+                              </p>
+                              <button
+                                className="secondary-button"
+                                type="button"
+                                onClick={loadBriefing}
+                              >
+                                Generate briefing
+                              </button>
+                            </>
+                          )}
+
+                          {briefingState === "loading" && (
+                            <p>Generating grounded briefing...</p>
+                          )}
+
+                          {briefingState === "error" && (
+                            <>
+                              <p className="error-message">
+                                {briefingError}
+                              </p>
+                              <button
+                                className="secondary-button"
+                                type="button"
+                                onClick={loadBriefing}
+                              >
+                                Try again
+                              </button>
+                            </>
+                          )}
+
+                          {briefingState === "ready" && briefing && (
+                            <>
+                              <p className="briefing-text">
+                                {briefing.briefing}
+                              </p>
+
+                              {briefing.evidence_sources.length > 0 ? (
+                                <div className="briefing-evidence">
+                                  <strong>Evidence used</strong>
+                                  <ul>
+                                    {briefing.evidence_sources.map(
+                                      (source) => (
+                                        <li
+                                          key={
+                                            `${source.source_type}-`
+                                            + `${source.source_id}`
+                                          }
+                                        >
+                                          <span>
+                                            {formatLabel(
+                                              source.source_type,
+                                            )}
+                                          </span>
+                                          {source.reference_id
+                                            ? ` · ${source.reference_id}`
+                                            : ""}
+                                          {" — "}
+                                          {source.description}
+                                        </li>
+                                      ),
+                                    )}
+                                  </ul>
+                                </div>
+                              ) : (
+                                <p className="empty-note">
+                                  No evidence records are attached to this
+                                  incident, so the briefing cannot cite
+                                  specific sources.
+                                </p>
+                              )}
+
+                              {briefing.evidence_validation
+                                .unsupported_reference_ids.length > 0 ? (
+                                <p className="error-message">
+                                  The briefing mentioned unsupported
+                                  references:{" "}
+                                  {briefing.evidence_validation
+                                    .unsupported_reference_ids.join(", ")}
+                                </p>
+                              ) : (
+                                <p className="success-message">
+                                  All referenced evidence is supported.
+                                </p>
+                              )}
+
+                              <button
+                                className="secondary-button"
+                                type="button"
+                                onClick={loadBriefing}
+                              >
+                                Regenerate briefing
+                              </button>
+                            </>
+                          )}
+
+                          {briefingHistoryState === "loading"
+                            && briefingHistory.length === 0 && (
+                            <p className="empty-note">
+                              Loading earlier briefings...
+                            </p>
+                          )}
+
+                          {briefingHistoryState === "error" && (
+                            <p className="error-message">
+                              {briefingHistoryError}
+                            </p>
+                          )}
+
+                          {briefingHistory.length > 0 && (
+                            <div className="briefing-history">
+                              <h4>
+                                Previous briefings
+                                <span>{briefingHistory.length}</span>
+                              </h4>
+
+                              <ul>
+                                {briefingHistory.map((snapshot) => (
+                                  <li key={snapshot.id}>
+                                    <details>
+                                      <summary>
+                                        <span>
+                                          {formatDate(
+                                            snapshot.created_at,
+                                          )}
+                                        </span>
+                                        <span
+                                          className={
+                                            "grounding-badge grounding-"
+                                            + snapshot.grounding_status
+                                          }
+                                        >
+                                          {snapshot.grounding_status}
+                                        </span>
+                                        <span>
+                                          {snapshot.model_name}
+                                        </span>
+                                      </summary>
+
+                                      <p className="briefing-text">
+                                        {snapshot.briefing}
+                                      </p>
+
+                                      {snapshot
+                                        .unsupported_reference_ids
+                                        .length > 0 && (
+                                        <p className="error-message">
+                                          Unsupported references:{" "}
+                                          {snapshot
+                                            .unsupported_reference_ids
+                                            .join(", ")}
+                                        </p>
+                                      )}
+                                    </details>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </section>
+
                         <section className="evidence-section">
                           <h4>Similar past incidents</h4>
                           {detailsState === "loading" && (
                             <p>
                               Loading investigation evidence...
+                            </p>
+                          )}
+                          {detailsState === "error" && (
+                            <p className="error-message">
+                              Could not load investigation evidence.
+                              Select the incident again to retry.
                             </p>
                           )}
                           {detailsState === "ready"
@@ -1245,6 +2630,215 @@ function App() {
                             </p>
                           )}
                         </section>
+
+                        <section
+                          className="review-panel"
+                          aria-label="Human review"
+                        >
+                          <div className="review-heading">
+                            <div>
+                              <h4>Human review</h4>
+                              {selectedIncident.human_review_required
+                                && selectedIncident.status
+                                !== "resolved" && (
+                                <p>
+                                  {selectedIncident.triage_reason
+                                    || "Triage requested engineer review."}
+                                </p>
+                              )}
+                            </div>
+
+                            {reviews.length > 0 && (
+                              <span className="review-count">
+                                {reviews.length} recorded
+                              </span>
+                            )}
+                          </div>
+
+                          {selectedIncident.human_review_required
+                            && selectedIncident.status
+                            !== "resolved" && (
+                            <form
+                              className="review-form"
+                              onSubmit={submitReview}
+                            >
+                              <label htmlFor="review_decision">
+                                Decision
+                              </label>
+                              <select
+                                id="review_decision"
+                                name="decision"
+                                value={reviewForm.decision}
+                                onChange={updateReviewField}
+                              >
+                                <option value="approved">
+                                  Approve triage
+                                </option>
+                                <option value="needs_investigation">
+                                  Needs investigation
+                                </option>
+                                <option value="rejected">
+                                  Reject incident
+                                </option>
+                              </select>
+
+                              <div className="review-form-row">
+                                <div>
+                                  <label htmlFor="review_severity">
+                                    Corrected severity (optional)
+                                  </label>
+                                  <select
+                                    id="review_severity"
+                                    name="actual_severity"
+                                    value={
+                                      reviewForm.actual_severity
+                                    }
+                                    onChange={updateReviewField}
+                                  >
+                                    <option value="">
+                                      Keep current
+                                    </option>
+                                    {severityOptions.map(
+                                      (severity) => (
+                                        <option
+                                          key={severity}
+                                          value={severity}
+                                        >
+                                          {severity}
+                                        </option>
+                                      ),
+                                    )}
+                                  </select>
+                                </div>
+
+                                <div>
+                                  <label htmlFor="review_category">
+                                    Corrected category (optional)
+                                  </label>
+                                  <select
+                                    id="review_category"
+                                    name="actual_category"
+                                    value={
+                                      reviewForm.actual_category
+                                    }
+                                    onChange={updateReviewField}
+                                  >
+                                    <option value="">
+                                      Keep current
+                                    </option>
+                                    {categoryOptions.map(
+                                      (category) => (
+                                        <option
+                                          key={category}
+                                          value={category}
+                                        >
+                                          {formatLabel(category)}
+                                        </option>
+                                      ),
+                                    )}
+                                  </select>
+                                </div>
+                              </div>
+
+                              <label htmlFor="review_note">
+                                Review note
+                              </label>
+                              <textarea
+                                id="review_note"
+                                name="review_note"
+                                value={reviewForm.review_note}
+                                onChange={updateReviewField}
+                                maxLength="2000"
+                                placeholder={
+                                  "What did you verify or correct?"
+                                }
+                              />
+
+                              <button
+                                className="primary-button"
+                                type="submit"
+                                disabled={
+                                  reviewState === "submitting"
+                                }
+                              >
+                                {reviewState === "submitting"
+                                  ? "Saving review..."
+                                  : "Submit review"}
+                              </button>
+                            </form>
+                          )}
+
+                          {reviewState === "success" && (
+                            <p className="success-message">
+                              Review saved.
+                            </p>
+                          )}
+
+                          {reviewState === "error" && (
+                            <p className="error-message">
+                              {reviewError}
+                            </p>
+                          )}
+
+                          {reviewsState === "loading" && (
+                            <p>Loading review history...</p>
+                          )}
+
+                          {reviewsState === "error" && (
+                            <p className="error-message">
+                              {reviewsError}
+                            </p>
+                          )}
+
+                          {reviewsState === "ready"
+                            && reviews.length > 0 && (
+                            <ul className="review-history">
+                              {reviews.map((review) => (
+                                <li key={review.id}>
+                                  <div>
+                                    <strong>
+                                      {formatLabel(review.decision)}
+                                    </strong>
+                                    <span>
+                                      {review.reviewer_name}
+                                      {" · "}
+                                      {formatDate(review.created_at)}
+                                    </span>
+                                  </div>
+
+                                  {review.actual_severity && (
+                                    <p>
+                                      Corrected severity:{" "}
+                                      {review.actual_severity}
+                                    </p>
+                                  )}
+
+                                  {review.actual_category && (
+                                    <p>
+                                      Corrected category:{" "}
+                                      {formatLabel(
+                                        review.actual_category,
+                                      )}
+                                    </p>
+                                  )}
+
+                                  {review.review_note && (
+                                    <p>{review.review_note}</p>
+                                  )}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+
+                          {reviewsState === "ready"
+                            && reviews.length === 0
+                            && !selectedIncident.human_review_required
+                            && (
+                            <p className="empty-note">
+                              No review recorded yet.
+                            </p>
+                          )}
+                        </section>
                       </>
                     )}
 
@@ -1283,6 +2877,7 @@ function App() {
                           onChange={updateResolutionField}
                           placeholder="Describe the fix and verification."
                           minLength="10"
+                          maxLength="4000"
                           required
                         />
 
@@ -1298,18 +2893,18 @@ function App() {
                             : "Mark as resolved"}
                         </button>
 
-                        {resolutionState === "success" && (
-                          <p className="success-message">
-                            Incident resolved successfully.
-                          </p>
-                        )}
-
                         {resolutionState === "error" && (
                           <p className="error-message">
                             {resolutionError}
                           </p>
                         )}
                       </form>
+                    )}
+
+                    {resolutionState === "success" && (
+                      <p className="success-message">
+                        Incident resolved successfully.
+                      </p>
                     )}
                   </>
                 )}

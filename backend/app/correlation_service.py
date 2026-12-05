@@ -123,9 +123,16 @@ def build_root_cause_hypothesis(
         key=lambda correlation: correlation.correlation_score,
     )
 
-    change_event = change_events_by_id[
-        strongest_correlation.change_event_id
-    ]
+    change_event = change_events_by_id.get(
+        strongest_correlation.change_event_id,
+    )
+
+    if change_event is None:
+        return (
+            "The saved correlation points to a change event that is no "
+            "longer available. Refresh correlations before relying on this "
+            "hypothesis."
+        )
 
     reference = (
         change_event.reference_id

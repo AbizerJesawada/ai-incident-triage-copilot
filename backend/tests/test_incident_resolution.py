@@ -133,3 +133,38 @@ def test_resolving_incident_twice_returns_conflict() -> None:
         assert second_response.status_code == 409
     finally:
         delete_test_data(incident.id, engineer.id)
+
+
+def test_generic_update_cannot_mark_incident_resolved() -> None:
+    engineer = create_engineer()
+    incident = create_open_incident()
+    client = TestClient(app)
+
+    try:
+        response = client.patch(
+            f"/incidents/{incident.id}",
+            headers=get_engineer_headers(engineer),
+            json={"status": "resolved"},
+        )
+
+        assert response.status_code == 400
+        assert "/resolve" in response.json()["detail"]
+    finally:
+        delete_test_data(incident.id, engineer.id)
+
+
+def test_resolve_rejects_blank_resolution_note() -> None:
+    engineer = create_engineer()
+    incident = create_open_incident()
+    client = TestClient(app)
+
+    try:
+        response = client.post(
+            f"/incidents/{incident.id}/resolve",
+            headers=get_engineer_headers(engineer),
+            json={"resolution_note": " " * 12},
+        )
+
+        assert response.status_code == 422
+    finally:
+        delete_test_data(incident.id, engineer.id)

@@ -1,7 +1,15 @@
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, String, Text
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy import Uuid as SQLAlchemyUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -243,6 +251,32 @@ class LLMGenerationLog(Base):
         default=lambda: datetime.now(timezone.utc),
     )
 
+class BriefingSnapshot(Base):
+    """An immutable copy of each successful generated briefing."""
+
+    __tablename__ = "briefing_snapshots"
+
+    id: Mapped[UUID] = mapped_column(
+        SQLAlchemyUUID(as_uuid=True),
+        primary_key=True,
+        default=uuid4,
+    )
+    incident_id: Mapped[UUID] = mapped_column(
+        SQLAlchemyUUID(as_uuid=True),
+        ForeignKey("incidents.id"),
+    )
+    model_name: Mapped[str] = mapped_column(String(100))
+    briefing: Mapped[str] = mapped_column(Text)
+    evidence_sources_json: Mapped[str] = mapped_column(Text)
+    unsupported_reference_ids_json: Mapped[str] = mapped_column(
+        Text,
+    )
+    grounding_status: Mapped[str] = mapped_column(String(30))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+    )
+
 class EngineerNotification(Base):
     __tablename__ = "engineer_notifications"
 
@@ -315,6 +349,38 @@ class IncidentReview(Base):
         nullable=True,
     )
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+
+class FixMemoryReuse(Base):
+    """A record of an engineer reusing a prior incident's resolution."""
+
+    __tablename__ = "fix_memory_reuses"
+    __table_args__ = (
+        UniqueConstraint(
+            "incident_id",
+            "source_incident_id",
+            name="uq_fix_memory_reuse",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        SQLAlchemyUUID(as_uuid=True),
+        primary_key=True,
+        default=uuid4,
+    )
+    incident_id: Mapped[UUID] = mapped_column(
+        SQLAlchemyUUID(as_uuid=True),
+        ForeignKey("incidents.id", ondelete="CASCADE"),
+    )
+    source_incident_id: Mapped[UUID] = mapped_column(
+        SQLAlchemyUUID(as_uuid=True),
+        ForeignKey("incidents.id", ondelete="CASCADE"),
+    )
+    engineer_name: Mapped[str] = mapped_column(String(100))
+    reused_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
     )

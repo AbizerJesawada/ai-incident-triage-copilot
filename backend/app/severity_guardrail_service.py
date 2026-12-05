@@ -57,7 +57,7 @@ def apply_severity_guardrail(
         phrase in incident_text
         for phrase in HIGH_PHRASES
     ):
-        if SEVERITY_RANKS[predicted_severity] < 3:
+        if SEVERITY_RANKS.get(predicted_severity, 0) < 3:
             return {
                 "final_severity": "high",
                 "reason": (

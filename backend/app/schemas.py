@@ -56,7 +56,7 @@ NotificationStatus = Literal[
 
 class IncidentCreate(BaseModel):
     title: str = Field(min_length=3, max_length=200)
-    description: str = Field(min_length=3)
+    description: str = Field(min_length=3, max_length=5000)
     service_name: str = Field(min_length=2, max_length=100)
     severity: Severity = "unknown"
     source: str = Field(default="manual", max_length=50)
@@ -101,18 +101,84 @@ class SimilarIncidentResponse(BaseModel):
     created_at: datetime
 
 
+class FixMemoryMatch(BaseModel):
+    incident_id: UUID
+    title: str
+    service_name: str
+    predicted_category: str | None
+    resolved_by: str | None
+    resolved_at: datetime | None
+    resolution_note: str
+    similarity_score: float
+    match_score: float
+    same_service: bool
+    same_category: bool = False
+    problem_signature: str = ""
+    resolution_minutes: float | None
+
+
+class FixMemoryResponse(BaseModel):
+    incident_id: UUID
+    recurrence_status: Literal["new", "repeat", "chronic"]
+    recurrence_risk_score: int
+    recurrence_count: int
+    known_fix_available: bool
+    summary: str
+    known_fix: FixMemoryMatch | None
+    known_fix_steps: list[str]
+    matches: list[FixMemoryMatch]
+    median_resolution_minutes: float | None
+    reuse_count: int = 0
+    previously_reused: bool = False
+
+
+class FixMemoryReuseCreate(BaseModel):
+    source_incident_id: UUID
+
+
+class FixMemoryReuseResponse(BaseModel):
+    incident_id: UUID
+    source_incident_id: UUID
+    engineer_name: str
+    reused_at: datetime
+    reuse_count: int
+
+
+class FixMemoryInsightItem(BaseModel):
+    incident_id: UUID
+    title: str
+    service_name: str
+    reuse_count: int
+    last_reused_at: datetime | None
+
+
+class FixMemoryInsightsResponse(BaseModel):
+    total_resolved_incidents: int
+    memories_available: int
+    coverage_percent: float
+    total_reuses: int
+    top_fixes: list[FixMemoryInsightItem]
+
+
 class IncidentUpdate(BaseModel):
     severity: Severity | None = None
     status: IncidentStatus | None = None
 
+class PaginatedIncidentsResponse(BaseModel):
+    items: list[IncidentResponse]
+    total: int
+    limit: int
+    offset: int
+    services: list[str]
+
 class IncidentResolutionCreate(BaseModel):
-    resolution_note: str
+    resolution_note: str = Field(min_length=10, max_length=4000)
 
 
 class ChangeEventCreate(BaseModel):
     service_name: str = Field(min_length=2, max_length=100)
     event_type: ChangeEventType
-    description: str = Field(min_length=3)
+    description: str = Field(min_length=3, max_length=5000)
     reference_id: str | None = Field(
         default=None,
         max_length=100,
@@ -133,7 +199,7 @@ class ChangeEventResponse(BaseModel):
 
 class IncidentClassificationRequest(BaseModel):
     title: str = Field(min_length=3, max_length=200)
-    description: str = Field(min_length=3)
+    description: str = Field(min_length=3, max_length=5000)
     service_name: str = Field(min_length=2, max_length=100)
 
 
@@ -156,7 +222,9 @@ class IncidentRoutingResponse(BaseModel):
 
 
 class IncidentReviewCreate(BaseModel):
-    reviewer_name: str = Field(min_length=2, max_length=100)
+    # Accepted for backwards compatibility, but the server always uses the
+    # authenticated engineer's name.
+    reviewer_name: str | None = Field(default=None, max_length=100)
     decision: ReviewDecision
     review_note: str | None = Field(
         default=None,
@@ -234,7 +302,9 @@ class RemediationRecommendationResponse(BaseModel):
 
 class RemediationRecommendationReview(BaseModel):
     status: Literal["approved", "rejected"]
-    reviewer_name: str = Field(min_length=2, max_length=100)
+    # Accepted for backwards compatibility; overridden by the authenticated
+    # engineer's name.
+    reviewer_name: str | None = Field(default=None, max_length=100)
     review_note: str | None = Field(
         default=None,
         max_length=2000,
@@ -256,6 +326,16 @@ class IncidentBriefingResponse(BaseModel):
     evidence_sources: list[BriefingEvidenceSource]
     evidence_validation: BriefingEvidenceValidation
     grounding_status: Literal["verified", "unverified"]
+
+class BriefingSnapshotResponse(BaseModel):
+    id: UUID
+    incident_id: UUID
+    model_name: str
+    briefing: str
+    evidence_sources: list[BriefingEvidenceSource]
+    unsupported_reference_ids: list[str]
+    grounding_status: Literal["verified", "unverified"]
+    created_at: datetime
 
 class LLMGenerationLogResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -297,14 +377,14 @@ class EngineerNotificationResponse(BaseModel):
     slack_message_ts: str | None
 
 class UserRegistrationCreate(BaseModel):
-    email: str
-    full_name: str
-    password: str
+    email: str = Field(min_length=5, max_length=255)
+    full_name: str = Field(min_length=2, max_length=100)
+    password: str = Field(min_length=8, max_length=128)
 
 
 class UserLoginRequest(BaseModel):
-    email: str
-    password: str
+    email: str = Field(min_length=5, max_length=255)
+    password: str = Field(min_length=1, max_length=128)
 
 
 class AccessTokenResponse(BaseModel):
