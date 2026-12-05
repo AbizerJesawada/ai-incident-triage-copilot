@@ -148,3 +148,19 @@ def build_readiness_report(db: Session) -> dict[str, object]:
         "environment": app_environment(),
         "checks": checks,
     }
+
+
+def main() -> None:
+    """CLI preflight used by deployment pipelines."""
+
+    import json
+
+    result = validate_environment()
+    print(json.dumps(result, indent=2))
+
+    if result["errors"]:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

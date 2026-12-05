@@ -335,7 +335,15 @@ The risk score is a bounded 0–100 heuristic that combines match strength, same
 
 ## Machine learning baseline
 
-Training data: `sample-data/incidents_training.csv`.
+Training data: `sample-data/incidents_training.csv` for the demo. Real deployments import anonymized, engineer-confirmed incidents instead:
+
+```bash
+docker compose run --rm backend python training/import_labeled_incidents.py \
+  --source /data/anonymized_incidents.csv \
+  --output artifacts/incidents_training_imported.csv
+```
+
+The importer validates the schema, label values, and minimum row count, and removes duplicates without printing incident text. See [docs/TRAINING_DATA.md](docs/TRAINING_DATA.md) for the privacy and retention checklist.
 
 ```text
 title + description + service
@@ -410,7 +418,7 @@ npm run build
 
 Fix Memory tests cover repeat detection, unrelated incidents, stop-word-only input, step extraction, signature normalization, coverage insights, API access control, and idempotent reuse recording. Access-control tests verify that classifier endpoints require login, that reviews use the authenticated engineer's name, and that the generic update endpoint cannot bypass the resolution workflow. Further suites cover assignment, timeline notes, duplicate merge, PIR generation, SLO burn/on-call, bulk notification reads, Redis limiter fallback/pruning, cost-sensitive severity, and semantic-search fallback.
 
-The suite currently has 66 backend tests.
+The suite currently has 77 backend tests.
 
 ### Browser end-to-end tests
 
@@ -432,8 +440,18 @@ The browser suite covers notifications, server-side pagination, assignment, time
 The project is designed to run as:
 
 - FastAPI backend on Render (or any container host)
-- PostgreSQL on Rende
-- React static site on Rende
+- PostgreSQL on Render (or another managed PostgreSQL 16 with pgvector)
+- React static site on Render
+
+`render.yaml` is a complete Render Blueprint for the API, PostgreSQL, Redis, and
+static frontend. The frontend can also be deployed as a container:
+
+```bash
+docker build -t incident-copilot-frontend ./frontend
+docker run --rm -p 8080:80 \
+  -e VITE_API_BASE_URL=https://your-api.example.com \
+  incident-copilot-frontend
+```
 
 Production URLs from the existing deployment:
 
@@ -467,7 +485,13 @@ Existing databases created with the numbered SQL files should be marked once:
 alembic stamp head
 ```
 
-Set `APP_ENV=production` so startup fails fast on an unsafe JWT secret. Use the pgvector Postgres image for semantic retrieval; without the extension the API automatically falls back to TF-IDF. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the full production checklist, multi-replica rate limiting, and the migration runbook.
+Set `APP_ENV=production` so startup fails fast on an unsafe JWT secret. Use the pgvector Postgres image for semantic retrieval; without the extension the API automatically falls back to TF-IDF. Run the preflight check before a release:
+
+```bash
+docker compose run --rm backend python -m app.config
+```
+
+See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the full production checklist, multi-replica rate limiting, and the migration runbook.
 
 Slack event URL:
 
@@ -502,9 +526,11 @@ ai-incident-triage-copilot/
 │   ├── migrations/                 # Numbered SQL schema changes
 │   ├── scripts/                    # Engineer creation + E2E seed/cleanup
 │   ├── tests/                      # Pytest suite
-│   ├── training/                   # Model training, evaluation, calibration
+│   ├── training/                   # Training, evaluation, import, calibration
 │   └── artifacts/                  # Trained model artifacts
 ├── frontend/
+│   ├── Dockerfile                  # Static production container
+│   ├── nginx.conf                  # SPA routing + security headers
 │   └── src/
 │       ├── App.jsx                 # React workspace
 │       ├── api.js                  # API client
@@ -513,8 +539,11 @@ ai-incident-triage-copilot/
 ├── sample-data/                    # Synthetic demo incidents
 ├── docs/
 │   ├── DEPLOYMENT.md               # Production runbook
+│   ├── TRAINING_DATA.md            # Real-data import + privacy checklist
 │   └── FIX_MEMORY.md               # Feature design and API contract
+├── render.yaml                     # Render Blueprint
 ├── docker-compose.yml
+├── docker-compose.prod.yml
 └── .env.example
 ```
 

@@ -1,0 +1,85 @@
+# Render Blueprint for the incident copilot.
+#
+# Deploy with: Render Dashboard -> New -> Blueprint -> select this repository.
+# Fill the `sync: false` secrets in the dashboard. `JWT_SECRET_KEY` is generated
+# by Render and `DATABASE_URL` / `RATE_LIMIT_REDIS_URL` are wired automatically.
+#
+# Note: verify that your Render Postgres plan supports the `vector` extension.
+# If it does not, the API still starts and semantic search falls back to TF-IDF.
+
+services:
+  - type: web
+    name: incident-copilot-api
+    runtime: docker
+    plan: starter
+    region: oregon
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /ready
+    preDeployCommand: alembic upgrade head
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: incident-copilot-db
+          property: connectionString
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: FRONTEND_ORIGINS
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash
+      - key: SLACK_BOT_TOKEN
+        sync: false
+      - key: SLACK_CHANNEL_ID
+        sync: false
+      - key: SLACK_SIGNING_SECRET
+        sync: false
+      - key: SLACK_WEBHOOK_URL
+        sync: false
+      - key: RATE_LIMIT_REDIS_URL
+        fromService:
+          type: redis
+          name: incident-copilot-cache
+          property: connectionString
+      - key: RATE_LIMIT_REDIS_PREFIX
+        value: incident-copilot:ratelimit
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
+      - key: SEMANTIC_SEARCH_ENABLED
+        value: "true"
+      - key: SLO_BUDGET_PERCENT
+        value: "10"
+
+  - type: redis
+    name: incident-copilot-cache
+    plan: starter
+    region: oregon
+    maxmemoryPolicy: allkeys-lru
+    ipAllowList: []
+
+  - type: web
+    name: incident-copilot-frontend
+    runtime: static
+    plan: starter
+    region: oregon
+    buildCommand: cd frontend && npm ci && npm run build
+    staticPublishPath: ./frontend/dist
+    autoDeploy: true
+    envVars:
+      - key: VITE_API_BASE_URL
+        sync: false
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+
+databases:
+  - name: incident-copilot-db
+    plan: starter
+    region: oregon
+    postgresMajorVersion: "16"
