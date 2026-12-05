@@ -27,7 +27,7 @@ jobs:
 
     env:
       DATABASE_URL: postgresql+psycopg://incident_user:test-password@localhost:5432/incident_copilot_test
-      JWT_SECRET_KEY: ci-only-test-secret-key
+      JWT_SECRET_KEY: ci-only-test-secret-key-0123456789abcdef
       MODEL_ARTIFACT_DIR: ${{ github.workspace }}/backend/artifacts
       PYTHONPATH: ${{ github.workspace }}/backend
 

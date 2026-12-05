@@ -175,11 +175,11 @@ class IncidentChangeCorrelation(Base):
     )
     incident_id: Mapped[UUID] = mapped_column(
         SQLAlchemyUUID(as_uuid=True),
-        ForeignKey("incidents.id"),
+        ForeignKey("incidents.id", ondelete="CASCADE"),
     )
     change_event_id: Mapped[UUID] = mapped_column(
         SQLAlchemyUUID(as_uuid=True),
-        ForeignKey("change_events.id"),
+        ForeignKey("change_events.id", ondelete="CASCADE"),
     )
     time_difference_minutes: Mapped[float] = mapped_column(Float)
     correlation_score: Mapped[float] = mapped_column(Float)
@@ -199,7 +199,7 @@ class RemediationRecommendation(Base):
     )
     incident_id: Mapped[UUID] = mapped_column(
         SQLAlchemyUUID(as_uuid=True),
-        ForeignKey("incidents.id"),
+        ForeignKey("incidents.id", ondelete="CASCADE"),
     )
     recommendation: Mapped[str] = mapped_column(Text)
     evidence: Mapped[str] = mapped_column(Text)
@@ -239,7 +239,7 @@ class LLMGenerationLog(Base):
     )
     incident_id: Mapped[UUID] = mapped_column(
         SQLAlchemyUUID(as_uuid=True),
-        ForeignKey("incidents.id"),
+        ForeignKey("incidents.id", ondelete="CASCADE"),
     )
     model_name: Mapped[str] = mapped_column(String(100))
     grounding_status: Mapped[str | None] = mapped_column(
@@ -275,7 +275,7 @@ class BriefingSnapshot(Base):
     )
     incident_id: Mapped[UUID] = mapped_column(
         SQLAlchemyUUID(as_uuid=True),
-        ForeignKey("incidents.id"),
+        ForeignKey("incidents.id", ondelete="CASCADE"),
     )
     model_name: Mapped[str] = mapped_column(String(100))
     briefing: Mapped[str] = mapped_column(Text)
@@ -299,7 +299,7 @@ class EngineerNotification(Base):
     )
     incident_id: Mapped[UUID] = mapped_column(
         SQLAlchemyUUID(as_uuid=True),
-        ForeignKey("incidents.id"),
+        ForeignKey("incidents.id", ondelete="CASCADE"),
     )
     notification_type: Mapped[str] = mapped_column(
         String(50),

@@ -10,11 +10,15 @@ from app.auth_service import create_access_token, hash_password
 from app.database import SessionLocal
 from app.main import app
 from app.models import (
+    BriefingSnapshot,
     EngineerNotification,
     Incident,
+    IncidentChangeCorrelation,
     IncidentComment,
+    LLMGenerationLog,
     OnCallSchedule,
     PostIncidentReview,
+    RemediationRecommendation,
     User,
 )
 
@@ -100,6 +104,26 @@ def cleanup(
             db.execute(
                 delete(PostIncidentReview).where(
                     PostIncidentReview.incident_id.in_(incident_ids)
+                )
+            )
+            db.execute(
+                delete(LLMGenerationLog).where(
+                    LLMGenerationLog.incident_id.in_(incident_ids)
+                )
+            )
+            db.execute(
+                delete(BriefingSnapshot).where(
+                    BriefingSnapshot.incident_id.in_(incident_ids)
+                )
+            )
+            db.execute(
+                delete(IncidentChangeCorrelation).where(
+                    IncidentChangeCorrelation.incident_id.in_(incident_ids)
+                )
+            )
+            db.execute(
+                delete(RemediationRecommendation).where(
+                    RemediationRecommendation.incident_id.in_(incident_ids)
                 )
             )
             db.execute(
