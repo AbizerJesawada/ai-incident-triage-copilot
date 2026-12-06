@@ -4,6 +4,55 @@ An agentic incident-response workspace for engineering teams. It classifies inco
 
 Built with FastAPI, React, PostgreSQL, scikit-learn, and Gemini, with human approval required for every consequential action.
 
+[![CI](https://github.com/AbizerJesawada/ai-incident-triage-copilot/actions/workflows/ci.yml/badge.svg)](https://github.com/AbizerJesawada/ai-incident-triage-copilot/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+---
+
+## Live demo
+
+| | |
+|---|---|
+| **App** | <https://incident-copilot-frontend.onrender.com> |
+| **API docs** | <https://incident-copilot-api.onrender.com/docs> |
+| **Health** | <https://incident-copilot-api.onrender.com/health> |
+
+**Demo engineer:** `demo@incident-copilot.dev` · password `Demo-password-1`
+
+Sign in with the demo account to explore the engineer workspace, or create your
+own account from the sign-in screen to report an incident as a user. The demo
+data is seeded with `python scripts/seed_demo.py seed` inside the backend
+container; `python scripts/seed_demo.py cleanup` removes it.
+
+The app runs on a free Render instance that sleeps after roughly 15 minutes of
+inactivity, so the first request can take 30–60 seconds to wake up.
+
+## Screenshots
+
+### Reporting an incident
+
+![Incident report form with the service, description, and submit controls](docs/images/new-incident.png)
+
+### Engineer workspace
+
+![Engineer workspace with incident analytics, fix memory coverage, SLO burn rate, and the human review queue](docs/images/engineer-workspace.png)
+
+### Incident detail
+
+![Incident detail with timeline notes, change correlation, review controls, and resolution form](docs/images/incident-detail.png)
+
+### Fix Memory and Recurrence Radar
+
+![Recurrence radar matching a prior resolution, with the known fix and extracted checklist steps](docs/images/fix-memory.png)
+
+### Human review queue
+
+![Review queue listing low-confidence predictions that need an engineer decision](docs/images/review-queue.png)
+
+### Reliability
+
+![SLO burn rate per service and the on-call schedule](docs/images/reliability.png)
+
 ---
 
 ## Why this project exists
