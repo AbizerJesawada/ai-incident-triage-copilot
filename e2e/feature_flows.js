@@ -141,6 +141,14 @@ function requireSeed() {
 
     await button("Next").click();
     await wait("Page 2 of 2");
+    // The page label updates from state before the new rows repaint, so wait
+    // for page-2 content instead of counting stale rows.
+    await page
+      .locator(".incident-table-wrap tbody tr", {
+        hasText: "E2E page incident 09",
+      })
+      .first()
+      .waitFor({ state: "visible", timeout: 20000 });
     const secondPageRows = await page
       .locator(".incident-table-wrap tbody tr")
       .count();
