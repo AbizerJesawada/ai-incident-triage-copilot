@@ -35,11 +35,21 @@ async function fetchWithTimeout(url, options) {
   }
 }
 
-function isRetryableFailure(error) {
-  return (
-    error instanceof TypeError
-    || error.name === "AbortError"
-  );
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+function isRetryableFailure(error, method) {
+  if (error instanceof TypeError) {
+    // The connection never opened, so nothing reached the API.
+    return true;
+  }
+
+  if (error.name === "AbortError") {
+    // Our own timeout fired. For reads a retry is harmless, but a slow write
+    // may already have been applied, so retrying could duplicate it.
+    return SAFE_METHODS.has(method);
+  }
+
+  return false;
 }
 
 export function getAccessToken() {
@@ -64,15 +74,24 @@ async function request(path, options = {}) {
 
   const url = `${API_BASE_URL}${path}`;
   const fetchOptions = { ...options, headers };
+  const method = (options.method || "GET").toUpperCase();
   let response;
 
   for (let attempt = 1; ; attempt += 1) {
-    let attemptResponse = null;
+    let attemptResponse;
 
     try {
       attemptResponse = await fetchWithTimeout(url, fetchOptions);
     } catch (error) {
-      if (!isRetryableFailure(error)) {
+      if (error.name === "AbortError" && !SAFE_METHODS.has(method)) {
+        throw new Error(
+          "The demo API is taking too long to respond. It may still be "
+          + "waking up — wait a minute and try again.",
+          { cause: error },
+        );
+      }
+
+      if (!isRetryableFailure(error, method)) {
         throw error;
       }
     }
