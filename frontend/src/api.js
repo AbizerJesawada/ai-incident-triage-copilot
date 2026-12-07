@@ -3,6 +3,45 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL
 
 const TOKEN_STORAGE_KEY = "incident-copilot-access-token";
 
+// The demo API runs on a free instance that sleeps when idle. Render rejects
+// requests while the instance boots, so retry briefly and tell the UI to show
+// a wake-up notice instead of failing the first page load.
+const WAKEUP_EVENT = "api-wakeup";
+const RETRYABLE_STATUS = new Set([502, 503, 504]);
+const MAX_ATTEMPTS = 4;
+const RETRY_DELAY_MS = 5000;
+const REQUEST_TIMEOUT_MS = 25000;
+
+function announceWakeup(active) {
+  window.dispatchEvent(
+    new CustomEvent(WAKEUP_EVENT, { detail: { active } }),
+  );
+}
+
+async function fetchWithTimeout(url, options) {
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(),
+    REQUEST_TIMEOUT_MS,
+  );
+
+  try {
+    return await fetch(url, {
+      ...options,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function isRetryableFailure(error) {
+  return (
+    error instanceof TypeError
+    || error.name === "AbortError"
+  );
+}
+
 export function getAccessToken() {
   return sessionStorage.getItem(TOKEN_STORAGE_KEY);
 }
@@ -23,13 +62,44 @@ async function request(path, options = {}) {
     headers.set("Authorization", `Bearer ${token}`);
   }
 
-  const response = await fetch(
-    `${API_BASE_URL}${path}`,
-    {
-      ...options,
-      headers,
-    },
-  );
+  const url = `${API_BASE_URL}${path}`;
+  const fetchOptions = { ...options, headers };
+  let response;
+
+  for (let attempt = 1; ; attempt += 1) {
+    let attemptResponse = null;
+
+    try {
+      attemptResponse = await fetchWithTimeout(url, fetchOptions);
+    } catch (error) {
+      if (!isRetryableFailure(error)) {
+        throw error;
+      }
+    }
+
+    response = attemptResponse;
+
+    if (response && !RETRYABLE_STATUS.has(response.status)) {
+      announceWakeup(false);
+      break;
+    }
+
+    if (attempt >= MAX_ATTEMPTS) {
+      announceWakeup(false);
+
+      if (!response) {
+        throw new Error(
+          "The demo API did not respond. It may still be waking up — "
+          + "try again in about a minute.",
+        );
+      }
+
+      break;
+    }
+
+    announceWakeup(true);
+    await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+  }
 
   if (
     response.status === 401

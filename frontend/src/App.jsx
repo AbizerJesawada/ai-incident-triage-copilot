@@ -142,6 +142,19 @@ function App() {
   const [authForm, setAuthForm] = useState(initialAuthForm);
   const [authError, setAuthError] = useState("");
   const [authSuccess, setAuthSuccess] = useState("");
+  const [apiWaking, setApiWaking] = useState(false);
+
+  useEffect(() => {
+    function handleWakeup(event) {
+      setApiWaking(Boolean(event.detail?.active));
+    }
+
+    window.addEventListener("api-wakeup", handleWakeup);
+
+    return () => {
+      window.removeEventListener("api-wakeup", handleWakeup);
+    };
+  }, []);
 
   const [activeView, setActiveView] = useState("report");
   const [reportForm, setReportForm] = useState(
@@ -1493,6 +1506,13 @@ function App() {
   if (authState === "checking") {
     return (
       <main className="auth-page">
+        {apiWaking && (
+          <div className="wakeup-banner" role="status">
+            Waking up the demo API — on the free tier the first
+            request can take up to a minute.
+          </div>
+        )}
+
         <p className="state-message">Checking your session...</p>
       </main>
     );
@@ -1503,6 +1523,13 @@ function App() {
 
     return (
       <main className="auth-page">
+        {apiWaking && (
+          <div className="wakeup-banner" role="status">
+            Waking up the demo API — on the free tier the first
+            request can take up to a minute.
+          </div>
+        )}
+
         <section className="auth-panel">
           <p className="product-name">
             AI Incident Triage Copilot
@@ -1595,6 +1622,13 @@ function App() {
 
   return (
     <main className="app-shell">
+      {apiWaking && (
+        <div className="wakeup-banner" role="status">
+          Waking up the demo API — on the free tier the first request
+          can take up to a minute.
+        </div>
+      )}
+
       <header className="topbar">
         <div>
           <p className="product-name">

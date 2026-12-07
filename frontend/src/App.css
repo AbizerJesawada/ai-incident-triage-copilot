@@ -19,6 +19,21 @@
   padding: 28px;
 }
 
+.wakeup-banner {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 60;
+  padding: 10px 16px;
+  text-align: center;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #eef4fb;
+  background: var(--navy);
+  border-bottom: 2px solid var(--teal);
+}
+
 .auth-page {
   display: grid;
   min-height: 100vh;
