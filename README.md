@@ -24,8 +24,11 @@ own account from the sign-in screen to report an incident as a user. The demo
 data is seeded with `python scripts/seed_demo.py seed` inside the backend
 container; `python scripts/seed_demo.py cleanup` removes it.
 
-The app runs on a free Render instance that sleeps after roughly 15 minutes of
-inactivity, so the first request can take 30–60 seconds to wake up.
+The app runs on a free Render instance that used to sleep after roughly 15
+minutes of inactivity. A scheduled health ping (`.github/workflows/keepalive.yml`)
+now keeps it warm, and the web client retries briefly and shows a "waking up"
+banner if the instance is cold, so the first visit after a long idle period
+never looks like a broken page.
 
 ## Screenshots
 
@@ -551,7 +554,11 @@ Slack event URL:
 https://incident-copilot-api.onrender.com/slack/events
 ```
 
-Render's free service can sleep after inactivity; the first request may take about a minute.
+Render's free web service used to sleep after inactivity; a scheduled keep-alive
+workflow now pings `/health` every 10 minutes. If the instance is still cold, the
+frontend retries and shows a wake-up notice, and the API answers `/health` as soon
+as it boots. The free Postgres instance expires on **2027-01-05** — the dump and
+restore runbook is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#10-free-postgres-expiry).
 
 ---
 
