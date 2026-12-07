@@ -12,6 +12,10 @@ const MAX_ATTEMPTS = 4;
 const RETRY_DELAY_MS = 5000;
 const REQUEST_TIMEOUT_MS = 25000;
 
+// Show the wake-up notice while a request is still pending rather than only
+// after it fails; a cold instance takes ~30 seconds to answer the first call.
+const SLOW_REQUEST_NOTICE_MS = 5000;
+
 // AI endpoints call Gemini and regularly take 10-30 seconds, so they need a
 // longer budget than ordinary reads. Aborting them made the post-incident
 // review look like a failure while the server was still writing it.
@@ -25,10 +29,12 @@ function announceWakeup(active) {
   );
 }
 
+function isAiPath(path) {
+  return AI_PATH_MARKERS.some((marker) => path.includes(marker));
+}
+
 function requestTimeoutMs(path) {
-  return AI_PATH_MARKERS.some((marker) => path.includes(marker))
-    ? AI_REQUEST_TIMEOUT_MS
-    : REQUEST_TIMEOUT_MS;
+  return isAiPath(path) ? AI_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
 }
 
 async function fetchWithTimeout(url, options, timeoutMs) {
@@ -87,10 +93,14 @@ async function request(path, options = {}) {
   const fetchOptions = { ...options, headers };
   const method = (options.method || "GET").toUpperCase();
   const timeoutMs = requestTimeoutMs(path);
+  const slowNoticeMs = isAiPath(path) ? 0 : SLOW_REQUEST_NOTICE_MS;
   let response;
 
   for (let attempt = 1; ; attempt += 1) {
     let attemptResponse;
+    const slowTimer = slowNoticeMs
+      ? setTimeout(() => announceWakeup(true), slowNoticeMs)
+      : null;
 
     try {
       attemptResponse = await fetchWithTimeout(
@@ -109,6 +119,10 @@ async function request(path, options = {}) {
 
       if (!isRetryableFailure(error, method)) {
         throw error;
+      }
+    } finally {
+      if (slowTimer) {
+        clearTimeout(slowTimer);
       }
     }
 
