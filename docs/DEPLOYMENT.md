@@ -203,6 +203,30 @@ Then sign in, open an incident, generate a briefing, and confirm the
   every 10 minutes). Remove it if you stop using the free instance, or GitHub
   will spend the free instance hours.
 
+### Keeping the free instance warm
+
+Free Render services spin down after about 15 minutes without traffic and take
+30–40 seconds to answer the next request. Three layers reduce the impact:
+
+1. `keepalive.yml` pings `/health` every 10 minutes. GitHub schedules are
+   best-effort and occasionally delayed or skipped, so treat this as mitigation,
+   not a guarantee.
+2. The web client retries `502`/`503`/`504` and connection failures, and shows a
+   wake-up notice while a request is still pending, so a cold start looks like a
+   short wait instead of a broken page.
+3. Any visit wakes the instance; the second request is served in about a second.
+
+Check whether the pings are firing and trigger one by hand if needed:
+
+```bash
+gh run list --workflow=keepalive.yml --limit 5
+gh workflow run keepalive.yml --ref main
+```
+
+For a guaranteed wake-up, point a free uptime monitor (for example UptimeRobot's
+free 5-minute HTTP check) at `https://incident-copilot-api.onrender.com/health`.
+A paid Render instance removes the need for any of this.
+
 ## 10. Free Postgres expiry
 
 A free Render Postgres instance expires 30 days after creation. This deployment
