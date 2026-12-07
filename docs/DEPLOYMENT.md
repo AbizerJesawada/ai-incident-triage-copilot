@@ -27,6 +27,9 @@ beyond decision support.
 | `RATE_LIMIT_REDIS_URL` | Required when running multiple replicas. |
 | `TRUST_PROXY_HEADERS` | `true` only behind a proxy you control, otherwise `false`. |
 | `SEMANTIC_SEARCH_ENABLED` | `true` only when pgvector and embeddings are configured. |
+| `GEMINI_MODEL` | Primary generation model (default `gemini-3.5-flash`). |
+| `GEMINI_FALLBACK_MODEL` | Used when the primary model returns 429/5xx (default `gemini-3.5-flash-lite`). |
+| `GEMINI_REQUEST_TIMEOUT_MS` | Per-attempt request timeout in milliseconds (default `25000`). |
 | `SLO_BUDGET_PERCENT` | Error-budget percentage used by the burn-rate report. |
 | `SEVERITY_CALIBRATION_PATH` | Optional path to a reviewed calibration file. |
 
@@ -104,6 +107,11 @@ address and bypass per-client limits.
 3. Check `/semantic-search/status` and `embedded_incidents`.
 4. Re-index resolved incidents by resolving them through the API; each verified
    resolution is embedded after commit.
+
+Embeddings use `gemini-embedding-001` at 768 dimensions, configurable with
+`GEMINI_EMBEDDING_MODEL` and `GEMINI_EMBEDDING_DIMENSION`. Cached vectors are
+keyed by model name, so changing the model re-embeds incidents on demand instead
+of mixing incompatible vectors.
 
 Without pgvector, embeddings, or a key, `/incidents/{id}/similar` transparently
 uses the deterministic TF-IDF path. This is expected, not an outage.

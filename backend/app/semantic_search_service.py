@@ -17,10 +17,11 @@ from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_EMBEDDING_MODEL = "text-embedding-004"
+DEFAULT_EMBEDDING_MODEL = "gemini-embedding-001"
 DEFAULT_EMBEDDING_DIMENSION = 768
 MAX_CANDIDATES = 40
 MAX_EMBEDDINGS_PER_SEARCH = 8
+EMBEDDING_TIMEOUT_MS = 15_000
 
 _SCHEMA_READY = False
 
@@ -98,11 +99,20 @@ def _embed_texts(texts: list[str]) -> list[list[float]] | None:
 
     try:
         from google import genai
+        from google.genai import types
 
-        client = genai.Client(api_key=api_key)
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                timeout=EMBEDDING_TIMEOUT_MS,
+            ),
+        )
         response = client.models.embed_content(
             model=_embedding_model(),
             contents=texts,
+            config=types.EmbedContentConfig(
+                output_dimensionality=_embedding_dimension(),
+            ),
         )
         dimension = _embedding_dimension()
         embeddings = [
@@ -212,13 +222,16 @@ def find_semantic_similar_incidents(
                     "FROM incidents i "
                     "LEFT JOIN incident_embeddings e "
                     "ON e.incident_id = i.id "
-                    "WHERE i.id != :incident_id AND e.incident_id IS NULL "
+                    "WHERE i.id != :incident_id "
+                    "AND (e.incident_id IS NULL "
+                    "OR e.model_name <> :model_name) "
                     "ORDER BY i.created_at DESC "
                     "LIMIT :candidate_limit"
                 ),
                 {
                     "incident_id": incident.id,
                     "candidate_limit": MAX_CANDIDATES,
+                    "model_name": _embedding_model(),
                 },
             ).mappings()
         )
@@ -274,6 +287,7 @@ def find_semantic_similar_incidents(
                 "FROM incident_embeddings e "
                 "JOIN incidents i ON i.id = e.incident_id "
                 "WHERE e.incident_id != :incident_id "
+                "AND e.model_name = :model_name "
                 "ORDER BY e.embedding <=> CAST(:embedding AS vector) "
                 "LIMIT :limit"
             ),
@@ -281,6 +295,7 @@ def find_semantic_similar_incidents(
                 "embedding": _vector_literal(target_vector[0]),
                 "incident_id": incident.id,
                 "limit": limit,
+                "model_name": _embedding_model(),
             },
         ).mappings()
 
@@ -312,7 +327,11 @@ def semantic_search_status(db: Session) -> dict[str, object]:
         try:
             count = int(
                 db.execute(
-                    text("SELECT COUNT(*) FROM incident_embeddings")
+                    text(
+                        "SELECT COUNT(*) FROM incident_embeddings "
+                        "WHERE model_name = :model_name"
+                    ),
+                    {"model_name": _embedding_model()},
                 ).scalar_one()
             )
         except SQLAlchemyError:
