@@ -1,9 +1,98 @@
 import os
 import re
+import time
+
+import httpx
 from google import genai
+from google.genai import errors as genai_errors
+from google.genai import types
 
 
 DEFAULT_MODEL = "gemini-3.5-flash"
+DEFAULT_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_REQUEST_TIMEOUT_MS = 25_000
+
+# Gemini occasionally returns transient errors (for example 503 UNAVAILABLE
+# when a model is over capacity, or 504 DEADLINE_EXCEEDED). Each model gets a
+# short bounded retry, and an overloaded primary model falls back to the
+# configured secondary so briefings still render during provider spikes.
+TRANSIENT_STATUS_CODES = {429, 500, 502, 503, 504}
+MAX_ATTEMPTS_PER_MODEL = 2
+INITIAL_BACKOFF_SECONDS = 1.0
+
+
+def _request_timeout_ms() -> int:
+    try:
+        return int(
+            os.getenv(
+                "GEMINI_REQUEST_TIMEOUT_MS",
+                str(DEFAULT_REQUEST_TIMEOUT_MS),
+            )
+        )
+    except ValueError:
+        return DEFAULT_REQUEST_TIMEOUT_MS
+
+
+def _model_candidates() -> list[str]:
+    primary = (os.getenv("GEMINI_MODEL") or DEFAULT_MODEL).strip()
+    fallback = (
+        os.getenv("GEMINI_FALLBACK_MODEL") or DEFAULT_FALLBACK_MODEL
+    ).strip()
+
+    models = [primary]
+
+    if fallback and fallback not in models:
+        models.append(fallback)
+
+    return models
+
+
+def _is_transient(error: Exception) -> bool:
+    if isinstance(error, genai_errors.APIError):
+        return getattr(error, "code", None) in TRANSIENT_STATUS_CODES
+
+    return isinstance(
+        error,
+        (httpx.TransportError, TimeoutError),
+    )
+
+
+def _generate_content(
+    client: "genai.Client",
+    prompt: str,
+) -> tuple[object, str]:
+    """Generate with bounded retries and a fallback model.
+
+    Returns the response and the model that produced it, so audit rows record
+    the model that actually answered instead of the configured default.
+    """
+
+    last_error: Exception | None = None
+
+    for model_name in _model_candidates():
+        for attempt in range(1, MAX_ATTEMPTS_PER_MODEL + 1):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        http_options=types.HttpOptions(
+                            timeout=_request_timeout_ms(),
+                        ),
+                    ),
+                )
+                return response, model_name
+            except Exception as error:  # noqa: BLE001 - classified below
+                if not _is_transient(error):
+                    raise
+
+                last_error = error
+
+                if attempt < MAX_ATTEMPTS_PER_MODEL:
+                    time.sleep(INITIAL_BACKOFF_SECONDS * attempt)
+
+    assert last_error is not None
+    raise last_error
 
 
 def generate_incident_briefing(
@@ -16,8 +105,12 @@ def generate_incident_briefing(
             "GEMINI_API_KEY is not configured."
         )
 
-    model_name = os.getenv("GEMINI_MODEL", DEFAULT_MODEL)
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            timeout=_request_timeout_ms(),
+        ),
+    )
 
     prompt = f"""
 You are an incident-response assistant.
@@ -36,9 +129,9 @@ Verified incident context:
 {incident_context}
 """
 
-    response = client.models.generate_content(
-        model=model_name,
-        contents=prompt,
+    response, model_name = _generate_content(
+        client=client,
+        prompt=prompt,
     )
 
     if not response.text:
@@ -75,8 +168,12 @@ def generate_post_incident_review(
             "GEMINI_API_KEY is not configured."
         )
 
-    model_name = os.getenv("GEMINI_MODEL", DEFAULT_MODEL)
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            timeout=_request_timeout_ms(),
+        ),
+    )
 
     prompt = f"""
 You are an incident-response assistant writing a post-incident review.
@@ -93,9 +190,9 @@ Verified incident context:
 {incident_context}
 """
 
-    response = client.models.generate_content(
-        model=model_name,
-        contents=prompt,
+    response, model_name = _generate_content(
+        client=client,
+        prompt=prompt,
     )
 
     if not response.text:

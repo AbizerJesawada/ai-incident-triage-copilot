@@ -1686,7 +1686,7 @@ def generate_incident_post_incident_review(
 
     try:
         result = generate_post_incident_review(incident_context)
-    except ValueError as error:
+    except Exception as error:
         db.add(
             LLMGenerationLog(
                 incident_id=incident.id,
@@ -1700,13 +1700,19 @@ def generate_incident_post_incident_review(
                     (perf_counter() - started_at) * 1000,
                     2,
                 ),
-                error_message=str(error),
+                error_message=str(error)[:2000],
             )
         )
         db.commit()
+
+        # Keep the provider error in the audit row but return a stable message
+        # so upstream details do not leak to the client.
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(error),
+            detail=(
+                "Could not generate the post-incident review. "
+                "Check the LLM configuration and try again."
+            ),
         ) from error
 
     review = PostIncidentReview(
