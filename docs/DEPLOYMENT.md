@@ -196,3 +196,36 @@ Then sign in, open an incident, generate a briefing, and confirm the
 - Duplicate merge resolves the duplicate and links it to the canonical
   incident. It does not delete history.
 - Slack acknowledgements and alerts are best-effort and audited in the database.
+- Briefings and PIRs fall back to a labelled, deterministic summary built only
+  from stored facts when Gemini is unavailable. The fallback never invents
+  evidence and is recorded with `model_name = deterministic-fallback`.
+- The demo API is kept warm by `.github/workflows/keepalive.yml` (a health ping
+  every 10 minutes). Remove it if you stop using the free instance, or GitHub
+  will spend the free instance hours.
+
+## 10. Free Postgres expiry
+
+A free Render Postgres instance expires 30 days after creation. This deployment
+expires on **2027-01-05**. Before then, either upgrade the database plan or move
+the data to a persistent instance:
+
+```bash
+# 1. Dump the current database (run from a host with psql and network access)
+pg_dump --no-owner --no-privileges \
+  --format=custom "$OLD_DATABASE_URL" > incident_copilot.dump
+
+# 2. Restore into the new database
+pg_restore --no-owner --no-privileges \
+  --dbname "$NEW_DATABASE_URL" incident_copilot.dump
+
+# 3. Confirm migrations and the vector extension match
+psql "$NEW_DATABASE_URL" -c "\dx vector"
+psql "$NEW_DATABASE_URL" -c "SELECT version_num FROM alembic_version;"
+```
+
+Then update `DATABASE_URL` on the API service, redeploy, and check `/ready`
+before deleting the old instance. Allow the operator IP in the database's
+allow list while dumping if the provider blocks external connections.
+
+After any restore, verify that `incident_embeddings` is empty or uses the
+current embedding model; stale vectors are ignored and re-embedded on demand.
