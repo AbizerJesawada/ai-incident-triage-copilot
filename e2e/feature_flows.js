@@ -227,10 +227,48 @@ function requireSeed() {
       .first()
       .click();
     await wait("Post-incident review");
-    await button("Generate post-incident review").click();
-    await page
-      .locator(".pir-history")
-      .waitFor({ state: "visible", timeout: 180000 });
+
+    // Generation calls live Gemini. The backend retries transient provider
+    // errors, but a sustained 503 or model overload should not fail the run
+    // on the first try, so allow one re-click when the UI shows an error.
+    const pirButton = button("Generate post-incident review");
+    const pirHistory = page.locator(".pir-history");
+    const pirError = page.locator(".pir-section .error-message");
+
+    await pirButton.click();
+
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const historyReady = pirHistory
+        .waitFor({ state: "visible", timeout: 150000 })
+        .then(() => "history")
+        .catch(() => null);
+      const errorShown = pirError
+        .waitFor({ state: "visible", timeout: 150000 })
+        .then(() => "error")
+        .catch(() => null);
+      const outcome = await Promise.race([historyReady, errorShown]);
+
+      if (outcome === "history") {
+        break;
+      }
+
+      if (attempt === 2) {
+        throw new Error(
+          `Post-incident review did not generate (${outcome || "timeout"}).`,
+        );
+      }
+
+      log(`RETRY PIR: generation ${outcome || "timed out"}, retrying once`);
+
+      if (!(await pirButton.isEnabled().catch(() => false))) {
+        // The request is still in flight; give it one long final wait.
+        await pirHistory.waitFor({ state: "visible", timeout: 180000 });
+        break;
+      }
+
+      await pirButton.click();
+    }
+
     await shot("21-post-incident-review");
     log("PASS PIR: generated and persisted from the resolved incident");
 
