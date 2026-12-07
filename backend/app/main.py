@@ -34,6 +34,9 @@ from app.fix_memory_service import (
     build_fix_memory_insights,
 )
 from app.llm_service import (
+    FALLBACK_MODEL_NAME,
+    build_fallback_briefing,
+    build_fallback_post_incident_review,
     generate_incident_briefing,
     generate_post_incident_review,
     validate_briefing_evidence,
@@ -1703,17 +1706,24 @@ def generate_incident_post_incident_review(
                 error_message=str(error)[:2000],
             )
         )
-        db.commit()
 
-        # Keep the provider error in the audit row but return a stable message
-        # so upstream details do not leak to the client.
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=(
-                "Could not generate the post-incident review. "
-                "Check the LLM configuration and try again."
+        # Fall back to a review built only from stored facts when the provider
+        # is unavailable. The model name and the text both make the fallback
+        # explicit, and an engineer still has to approve it.
+        review = PostIncidentReview(
+            incident_id=incident.id,
+            content=build_fallback_post_incident_review(
+                incident_context,
             ),
-        ) from error
+            model_name=FALLBACK_MODEL_NAME,
+            generated_by=current_user.full_name,
+            grounding_status="unverified",
+        )
+        db.add(review)
+        db.commit()
+        db.refresh(review)
+
+        return review
 
     review = PostIncidentReview(
         incident_id=incident.id,
@@ -2587,17 +2597,46 @@ def get_incident_briefing(
         )
 
         db.add(failed_log)
+
+        # Keep the workspace usable during a provider outage: compose the
+        # briefing from stored facts only, label it as such, and record the
+        # fallback model on the snapshot so it cannot pass for generated
+        # analysis.
+        briefing = build_fallback_briefing(incident_context)
+        evidence_validation = validate_briefing_evidence(
+            briefing=briefing,
+            allowed_reference_ids=[
+                str(source["reference_id"])
+                for source in evidence_sources
+                if source["reference_id"] is not None
+            ],
+        )
+        grounding_status = "unverified"
+
+        db.add(
+            BriefingSnapshot(
+                incident_id=incident.id,
+                model_name=FALLBACK_MODEL_NAME,
+                briefing=briefing,
+                evidence_sources_json=json.dumps(
+                    evidence_sources,
+                    default=str,
+                ),
+                unsupported_reference_ids_json=json.dumps(
+                    evidence_validation["unsupported_reference_ids"],
+                ),
+                grounding_status=grounding_status,
+            )
+        )
         db.commit()
 
-        # The audit row keeps the provider error, but the client receives a
-        # stable message so internal configuration details do not leak.
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=(
-                "Could not generate the incident briefing. "
-                "Check the LLM configuration and try again."
-            ),
-        ) from error
+        return {
+            "incident_id": incident.id,
+            "briefing": briefing,
+            "evidence_sources": evidence_sources,
+            "evidence_validation": evidence_validation,
+            "grounding_status": grounding_status,
+        }
 
     latency_ms = round(
         (perf_counter() - started_at) * 1000,

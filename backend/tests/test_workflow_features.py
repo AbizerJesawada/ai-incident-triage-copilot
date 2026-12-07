@@ -308,6 +308,48 @@ def test_post_incident_review_requires_resolution_and_persists(
         )
 
 
+def test_post_incident_review_falls_back_to_stored_facts(
+    monkeypatch,
+) -> None:
+    engineer = create_user()
+    resolved_incident = create_incident(
+        "PIR fallback fixture",
+        status="resolved",
+        resolved_at=datetime.now(timezone.utc),
+        resolution_note="Rolled back deploy-42 and traffic recovered.",
+    )
+    client = TestClient(app)
+
+    def failing_generate(context: str) -> dict[str, object]:
+        raise RuntimeError("provider unavailable")
+
+    monkeypatch.setattr(
+        "app.main.generate_post_incident_review",
+        failing_generate,
+    )
+
+    try:
+        created = client.post(
+            f"/incidents/{resolved_incident.id}/post-incident-review",
+            headers=headers(engineer),
+        )
+
+        assert created.status_code == 201
+        payload = created.json()
+        assert payload["model_name"] == "deterministic-fallback"
+        assert payload["grounding_status"] == "unverified"
+        assert (
+            "AI generation is temporarily unavailable"
+            in payload["content"]
+        )
+        assert "Rolled back deploy-42" in payload["content"]
+    finally:
+        cleanup(
+            incident_ids=[resolved_incident.id],
+            user_ids=[engineer.id],
+        )
+
+
 def test_slo_burn_rate_includes_on_call_owner() -> None:
     engineer = create_user()
     now = datetime.now(timezone.utc)

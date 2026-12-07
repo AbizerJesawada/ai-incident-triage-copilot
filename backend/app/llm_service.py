@@ -218,6 +218,39 @@ Verified incident context:
     }
 
 
+FALLBACK_MODEL_NAME = "deterministic-fallback"
+
+
+def build_fallback_briefing(
+    incident_context: str,
+) -> str:
+    """Compose a briefing from stored facts when generation is unavailable."""
+
+    return (
+        "AI generation is temporarily unavailable, so this briefing is a "
+        "deterministic summary of the stored incident record instead of "
+        "generated text. An engineer must verify it before remediation.\n\n"
+        f"{incident_context}\n\n"
+        "Next step: an engineer must confirm the evidence above before "
+        "deciding on any remediation."
+    )
+
+
+def build_fallback_post_incident_review(
+    incident_context: str,
+) -> str:
+    """Compose a review from stored facts when generation is unavailable."""
+
+    return (
+        "AI generation is temporarily unavailable, so this review is a "
+        "deterministic summary of stored incident data rather than a "
+        "generated narrative. An engineer must review and approve it before "
+        "it is shared.\n\n"
+        f"{incident_context}\n\n"
+        "Follow-up actions must be decided by the reviewing engineer."
+    )
+
+
 def validate_briefing_evidence(
     briefing: str,
     allowed_reference_ids: list[str],

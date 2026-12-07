@@ -143,6 +143,44 @@ def test_briefing_generation_saves_a_comparable_snapshot(
         delete_test_data(incident.id, engineer.id)
 
 
+def test_briefing_falls_back_to_stored_facts(monkeypatch) -> None:
+    engineer = create_engineer()
+    incident = create_incident()
+    client = TestClient(app)
+
+    def failing_generate(incident_context: str) -> dict[str, object]:
+        raise RuntimeError("provider unavailable")
+
+    monkeypatch.setattr(
+        main_module,
+        "generate_incident_briefing",
+        failing_generate,
+    )
+
+    try:
+        response = client.get(
+            f"/incidents/{incident.id}/briefing",
+            headers=get_headers(engineer),
+        )
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["grounding_status"] == "unverified"
+        assert "AI generation is temporarily unavailable" in payload["briefing"]
+        assert "Briefing history test" in payload["briefing"]
+
+        history = client.get(
+            f"/incidents/{incident.id}/briefings",
+            headers=get_headers(engineer),
+        )
+
+        snapshots = history.json()
+        assert len(snapshots) == 1
+        assert snapshots[0]["model_name"] == "deterministic-fallback"
+    finally:
+        delete_test_data(incident.id, engineer.id)
+
+
 def test_briefing_history_is_engineer_only_and_parses_evidence() -> None:
     engineer = create_engineer()
     incident = create_incident()
