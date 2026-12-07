@@ -12,17 +12,30 @@ const MAX_ATTEMPTS = 4;
 const RETRY_DELAY_MS = 5000;
 const REQUEST_TIMEOUT_MS = 25000;
 
+// AI endpoints call Gemini and regularly take 10-30 seconds, so they need a
+// longer budget than ordinary reads. Aborting them made the post-incident
+// review look like a failure while the server was still writing it.
+const AI_REQUEST_TIMEOUT_MS = 120000;
+const AI_PATH_MARKERS = ["/briefing", "/post-incident-review"];
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
 function announceWakeup(active) {
   window.dispatchEvent(
     new CustomEvent(WAKEUP_EVENT, { detail: { active } }),
   );
 }
 
-async function fetchWithTimeout(url, options) {
+function requestTimeoutMs(path) {
+  return AI_PATH_MARKERS.some((marker) => path.includes(marker))
+    ? AI_REQUEST_TIMEOUT_MS
+    : REQUEST_TIMEOUT_MS;
+}
+
+async function fetchWithTimeout(url, options, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(),
-    REQUEST_TIMEOUT_MS,
+    timeoutMs,
   );
 
   try {
@@ -34,8 +47,6 @@ async function fetchWithTimeout(url, options) {
     clearTimeout(timer);
   }
 }
-
-const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 function isRetryableFailure(error, method) {
   if (error instanceof TypeError) {
@@ -75,13 +86,18 @@ async function request(path, options = {}) {
   const url = `${API_BASE_URL}${path}`;
   const fetchOptions = { ...options, headers };
   const method = (options.method || "GET").toUpperCase();
+  const timeoutMs = requestTimeoutMs(path);
   let response;
 
   for (let attempt = 1; ; attempt += 1) {
     let attemptResponse;
 
     try {
-      attemptResponse = await fetchWithTimeout(url, fetchOptions);
+      attemptResponse = await fetchWithTimeout(
+        url,
+        fetchOptions,
+        timeoutMs,
+      );
     } catch (error) {
       if (error.name === "AbortError" && !SAFE_METHODS.has(method)) {
         throw new Error(
