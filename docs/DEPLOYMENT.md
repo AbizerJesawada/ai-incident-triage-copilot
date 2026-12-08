@@ -68,6 +68,11 @@ Migration checklist:
 5. Roll back the application image if a migration succeeds but the new code
    misbehaves; the migrations are additive and keep old columns.
 
+The image also runs `alembic upgrade head` from its start command. This is
+required on Render's free instance type, which reports "Predeploy command not
+run. Commands can only run on paid instance types." The command is idempotent;
+on a paid plan with a pre-deploy command it becomes a no-op on startup.
+
 `0002_workflow_search` enables the `vector` extension inside a `DO` block and
 falls back to TF-IDF when the extension or embeddings are unavailable. The API
 starts regardless.

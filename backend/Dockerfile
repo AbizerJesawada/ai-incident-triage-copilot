@@ -21,4 +21,7 @@ COPY alembic.ini ./alembic.ini
 
 EXPOSE 8000
 
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+# Apply migrations before starting. Render's free instance type silently skips
+# `preDeployCommand`, so the image must migrate itself; the command is
+# idempotent and safe to run on every start.
+CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

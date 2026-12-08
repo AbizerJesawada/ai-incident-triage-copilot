@@ -539,6 +539,10 @@ Apply migrations before starting a new release:
 alembic upgrade head
 ```
 
+The Docker image also runs the same command from its start command, so a
+single-container deploy (including Render's free tier, which skips pre-deploy
+commands) migrates itself before serving traffic.
+
 Existing databases created with the numbered SQL files should be marked once:
 
 ```bash
