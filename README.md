@@ -270,8 +270,8 @@ Do **not** use `docker compose down -v` unless you intentionally want to delete 
 | `TRUST_PROXY_HEADERS` | No | Trust `X-Forwarded-For` only when running behind a proxy you control. |
 | `SLO_BUDGET_PERCENT` | No | Error-budget percentage used by the SLO burn-rate endpoint. Defaults to `10`. |
 | `SEMANTIC_SEARCH_ENABLED` | No | Enables pgvector retrieval; TF-IDF remains the fallback. |
-| `GEMINI_EMBEDDING_MODEL` | No | Embedding model. Defaults to `text-embedding-004`. |
-| `GEMINI_EMBEDDING_DIMENSION` | No | Embedding dimensions. Defaults to `768`. |
+| `GEMINI_EMBEDDING_MODEL` | No | Embedding model. Defaults to `gemini-embedding-001`. |
+| `GEMINI_EMBEDDING_DIMENSION` | No | Embedding dimensions. Defaults to `768` and must match the `vector` column; changing it on an existing database requires reindexing. |
 
 ---
 
@@ -345,7 +345,7 @@ Do **not** use `docker compose down -v` unless you intentionally want to delete 
 | `PATCH` | `/engineer-notifications/{id}/read` | Engineer | Mark a notification read. |
 | `PATCH` | `/engineer-notifications/read-all` | Engineer | Mark every pending notification read. |
 | `GET` | `/ready` | Public | Database, model, limiter, briefing, and Slack readiness. |
-| `GET` | `/semantic-search/status` | Engineer | pgvector availability and embedding count. |
+| `GET` | `/semantic-search/status` | Public | pgvector availability and embedding count (no incident data). |
 | `POST` | `/ml/classify-incident` | Authenticated | Classify text without saving an incident. |
 | `POST` | `/ml/route-incident` | Authenticated | Classify and route text without saving. |
 | `GET` | `/ml/model-metadata` | Authenticated | Active model metadata. |
@@ -419,12 +419,17 @@ Evaluate:
 docker compose run --rm backend python training/evaluate_incident_classifier.py
 ```
 
+The script resolves the dataset and model from the container paths, then falls
+back to the tracked `sample-data/` and `backend/artifacts/` files, so it also
+runs from a clean checkout. Override either with `EVALUATION_DATASET_PATH` or
+`MODEL_PATH`.
+
 The candidate is not promoted automatically. Current demo metrics are intentionally documented as weak:
 
-| Model | Category accuracy | Severity accuracy |
+| Evaluation | Category accuracy | Severity accuracy |
 |---|---:|---:|
-| Active model | 0.7500 | 0.1875 |
-| Candidate model | 0.8750 | 0.3125 |
+| Training holdout (13 of 50 rows) | 0.6154 | 0.1538 |
+| `incident_evaluation.csv` (16 held-out rows) | 1.0000 | 0.2500 |
 
 Severity accuracy remains too low for autonomous escalation, so the system keeps a human in the loop and uses guardrails for impact phrases.
 
@@ -470,7 +475,7 @@ npm run build
 
 Fix Memory tests cover repeat detection, unrelated incidents, stop-word-only input, step extraction, signature normalization, coverage insights, API access control, and idempotent reuse recording. Access-control tests verify that classifier endpoints require login, that reviews use the authenticated engineer's name, and that the generic update endpoint cannot bypass the resolution workflow. Further suites cover assignment, timeline notes, duplicate merge, PIR generation, SLO burn/on-call, bulk notification reads, Redis limiter fallback/pruning, cost-sensitive severity, and semantic-search fallback.
 
-The suite currently has 77 backend tests.
+The suite currently has 84 backend tests.
 
 ### Browser end-to-end tests
 

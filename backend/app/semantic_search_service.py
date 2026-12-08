@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -25,6 +26,11 @@ EMBEDDING_TIMEOUT_MS = 15_000
 
 _SCHEMA_READY = False
 
+# The vector column dimension is fixed when the table is created. Once the
+# table exists, the stored dimension wins over the environment so a stale
+# GEMINI_EMBEDDING_DIMENSION cannot make every insert fail.
+_SCHEMA_DIMENSION: int | None = None
+
 
 def semantic_search_enabled() -> bool:
     raw = os.getenv("SEMANTIC_SEARCH_ENABLED", "true")
@@ -38,7 +44,7 @@ def _embedding_model() -> str:
     )
 
 
-def _embedding_dimension() -> int:
+def _configured_embedding_dimension() -> int:
     try:
         return int(
             os.getenv(
@@ -50,12 +56,41 @@ def _embedding_dimension() -> int:
         return DEFAULT_EMBEDDING_DIMENSION
 
 
+def _embedding_dimension() -> int:
+    return _SCHEMA_DIMENSION or _configured_embedding_dimension()
+
+
+def _stored_vector_dimension(db: Session) -> int | None:
+    """Read the dimension of the existing ``vector`` column, if any."""
+
+    try:
+        column_type = db.scalar(
+            text(
+                "SELECT format_type(a.atttypid, a.atttypmod) "
+                "FROM pg_attribute a "
+                "JOIN pg_class c ON c.oid = a.attrelid "
+                "WHERE c.relname = 'incident_embeddings' "
+                "AND a.attname = 'embedding' "
+                "AND NOT a.attisdropped"
+            )
+        )
+    except SQLAlchemyError:
+        return None
+
+    if not column_type:
+        return None
+
+    match = re.search(r"\((\d+)\)", str(column_type))
+
+    return int(match.group(1)) if match else None
+
+
 def _vector_literal(values: list[float]) -> str:
     return "[" + ",".join(f"{value:.8f}" for value in values) + "]"
 
 
 def ensure_semantic_schema(db: Session) -> bool:
-    global _SCHEMA_READY
+    global _SCHEMA_READY, _SCHEMA_DIMENSION
 
     if _SCHEMA_READY:
         return True
@@ -83,6 +118,19 @@ def ensure_semantic_schema(db: Session) -> bool:
             )
         )
         db.commit()
+
+        stored_dimension = _stored_vector_dimension(db)
+
+        if stored_dimension and stored_dimension != dimension:
+            logger.warning(
+                "incident_embeddings stores vector(%s) but "
+                "GEMINI_EMBEDDING_DIMENSION is %s; using the stored "
+                "dimension.",
+                stored_dimension,
+                dimension,
+            )
+
+        _SCHEMA_DIMENSION = stored_dimension or dimension
         _SCHEMA_READY = True
         return True
     except SQLAlchemyError as error:

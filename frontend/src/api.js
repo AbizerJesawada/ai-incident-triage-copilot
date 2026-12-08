@@ -23,6 +23,11 @@ const AI_REQUEST_TIMEOUT_MS = 120000;
 const AI_PATH_MARKERS = ["/briefing", "/post-incident-review"];
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
+// Login does not create domain rows, so retrying it during a cold start is
+// harmless. Other writes are not retried: a lost response after the server
+// applied the change would create a duplicate.
+const IDEMPOTENT_WRITE_PATHS = new Set(["/auth/login"]);
+
 function announceWakeup(active) {
   window.dispatchEvent(
     new CustomEvent(WAKEUP_EVENT, { detail: { active } }),
@@ -54,16 +59,25 @@ async function fetchWithTimeout(url, options, timeoutMs) {
   }
 }
 
-function isRetryableFailure(error, method) {
+function canRetry(method, path) {
+  return SAFE_METHODS.has(method) || IDEMPOTENT_WRITE_PATHS.has(path);
+}
+
+function isRetryableFailure(error, method, path) {
+  if (!canRetry(method, path)) {
+    // Network failures and timeouts are ambiguous: the write may already
+    // have been applied, so retrying could create a duplicate.
+    return false;
+  }
+
   if (error instanceof TypeError) {
-    // The connection never opened, so nothing reached the API.
+    // For a read, a failed connection is safe to retry.
     return true;
   }
 
   if (error.name === "AbortError") {
-    // Our own timeout fired. For reads a retry is harmless, but a slow write
-    // may already have been applied, so retrying could duplicate it.
-    return SAFE_METHODS.has(method);
+    // Our own timeout fired. Reads are safe to retry.
+    return true;
   }
 
   return false;
@@ -109,7 +123,7 @@ async function request(path, options = {}) {
         timeoutMs,
       );
     } catch (error) {
-      if (error.name === "AbortError" && !SAFE_METHODS.has(method)) {
+      if (error.name === "AbortError" && !canRetry(method, path)) {
         throw new Error(
           "The demo API is taking too long to respond. It may still be "
           + "waking up — wait a minute and try again.",
@@ -117,7 +131,16 @@ async function request(path, options = {}) {
         );
       }
 
-      if (!isRetryableFailure(error, method)) {
+      if (!isRetryableFailure(error, method, path)) {
+        if (error instanceof TypeError && !canRetry(method, path)) {
+          throw new Error(
+            "The demo API could not be reached. This action was not retried "
+            + "automatically to avoid a duplicate — check whether it was "
+            + "applied before trying again.",
+            { cause: error },
+          );
+        }
+
         throw error;
       }
     } finally {
@@ -129,6 +152,13 @@ async function request(path, options = {}) {
     response = attemptResponse;
 
     if (response && !RETRYABLE_STATUS.has(response.status)) {
+      announceWakeup(false);
+      break;
+    }
+
+    if (response && !canRetry(method, path)) {
+      // A non-idempotent write hit a gateway error. The server may or may
+      // not have applied it, so do not resend it automatically.
       announceWakeup(false);
       break;
     }
@@ -159,6 +189,14 @@ async function request(path, options = {}) {
   }
 
   if (!response.ok) {
+    if (RETRYABLE_STATUS.has(response.status) && !canRetry(method, path)) {
+      throw new Error(
+        "The demo API may be waking up. This action was not retried "
+        + "automatically to avoid a duplicate — wait a minute, check "
+        + "whether it was applied, and try again.",
+      );
+    }
+
     let message = "Something went wrong.";
 
     try {

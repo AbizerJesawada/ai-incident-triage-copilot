@@ -222,6 +222,60 @@ def test_pagination_filters_by_computed_sla_status() -> None:
         )
 
 
+def test_pagination_filters_by_predicted_severity() -> None:
+    engineer = create_user()
+    client = TestClient(app)
+    prefix = f"Severity fixture {uuid4().hex[:6]}"
+    incidents = [
+        create_incident(
+            f"{prefix} classified",
+            severity="unknown",
+            predicted_severity="critical",
+        ),
+        create_incident(
+            f"{prefix} reported",
+            severity="low",
+            predicted_severity=None,
+        ),
+    ]
+
+    try:
+        headers = get_headers(engineer)
+        critical = client.get(
+            "/incidents/page",
+            params={"search": prefix, "severity": "critical"},
+            headers=headers,
+        ).json()
+        low = client.get(
+            "/incidents/page",
+            params={"search": prefix, "severity": "low"},
+            headers=headers,
+        ).json()
+        listed = client.get(
+            "/incidents",
+            params={"severity": "critical", "limit": 100},
+            headers=headers,
+        ).json()
+
+        assert critical["total"] == 1
+        assert critical["items"][0]["title"] == f"{prefix} classified"
+        assert low["total"] == 1
+        assert low["items"][0]["title"] == f"{prefix} reported"
+        assert any(
+            incident["title"] == f"{prefix} classified"
+            for incident in listed
+        )
+        assert all(
+            incident["title"] != f"{prefix} reported"
+            for incident in listed
+        )
+    finally:
+        cleanup(
+            [incident.id for incident in incidents],
+            [engineer.id],
+        )
+
+
 def test_pagination_scopes_normal_users_to_their_own_reports() -> None:
     user = create_user(role="user")
     other_user = create_user(role="user")

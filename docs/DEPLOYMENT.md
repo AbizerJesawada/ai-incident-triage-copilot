@@ -108,10 +108,13 @@ address and bypass per-client limits.
 4. Re-index resolved incidents by resolving them through the API; each verified
    resolution is embedded after commit.
 
-Embeddings use `gemini-embedding-001` at 768 dimensions, configurable with
-`GEMINI_EMBEDDING_MODEL` and `GEMINI_EMBEDDING_DIMENSION`. Cached vectors are
-keyed by model name, so changing the model re-embeds incidents on demand instead
-of mixing incompatible vectors.
+Embeddings use `gemini-embedding-001` at 768 dimensions. The model is set by
+`GEMINI_EMBEDDING_MODEL`; the dimension must match the `vector` column created
+by the migration (`GEMINI_EMBEDDING_DIMENSION`, default 768). Changing the
+dimension on an existing database requires replacing the column and re-indexing;
+the service reads the stored dimension and degrades to TF-IDF rather than
+failing inserts. Cached vectors are keyed by model name, so changing the model
+re-embeds incidents on demand instead of mixing incompatible vectors.
 
 Without pgvector, embeddings, or a key, `/incidents/{id}/similar` transparently
 uses the deterministic TF-IDF path. This is expected, not an outage.

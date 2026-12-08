@@ -36,6 +36,7 @@ from app.models import (
     RemediationRecommendation,
     User,
 )
+from app.schemas import ChangeEventCreate
 
 DEMO_EMAIL = "demo@incident-copilot.dev"
 DEMO_PASSWORD = "Demo-password-1"
@@ -420,7 +421,9 @@ def seed() -> None:
         primary = open_incidents[0]
         payments = open_incidents[1]
 
-        deploy = ChangeEvent(
+        # Validate seed rows against the same schema the API uses so a typo
+        # cannot create a change event the read models reject.
+        deploy_data = ChangeEventCreate(
             service_name="checkout-api",
             event_type="deployment",
             description=(
@@ -429,13 +432,15 @@ def seed() -> None:
             reference_id="DEMO-DEPLOY-42",
             occurred_at=now - timedelta(minutes=50),
         )
-        gateway_change = ChangeEvent(
+        gateway_change_data = ChangeEventCreate(
             service_name="payment-api",
-            event_type="configuration",
+            event_type="configuration_change",
             description="Gateway client timeout lowered from 20s to 8s.",
             reference_id="DEMO-CONFIG-77",
             occurred_at=now - timedelta(minutes=95),
         )
+        deploy = ChangeEvent(**deploy_data.model_dump())
+        gateway_change = ChangeEvent(**gateway_change_data.model_dump())
         db.add(deploy)
         db.add(gateway_change)
         db.flush()

@@ -4,6 +4,8 @@ Revision ID: 0002_workflow_search
 Revises: 0001_baseline
 """
 
+import os
+
 from alembic import op
 
 revision = "0002_workflow_search"
@@ -75,7 +77,19 @@ END
 $$;
 """
 
-PGVECTOR_TABLE = """
+
+def _embedding_dimension() -> int:
+    """Dimension for the pgvector column, matching the runtime setting."""
+
+    try:
+        dimension = int(os.getenv("GEMINI_EMBEDDING_DIMENSION", "768"))
+    except ValueError:
+        dimension = 768
+
+    return dimension if dimension > 0 else 768
+
+
+PGVECTOR_TABLE = f"""
 DO $$
 BEGIN
     IF EXISTS (
@@ -85,7 +99,7 @@ BEGIN
             CREATE TABLE IF NOT EXISTS incident_embeddings (
                 incident_id UUID PRIMARY KEY
                     REFERENCES incidents(id) ON DELETE CASCADE,
-                embedding vector(768) NOT NULL,
+                embedding vector({_embedding_dimension()}) NOT NULL,
                 model_name VARCHAR(100) NOT NULL,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
             )

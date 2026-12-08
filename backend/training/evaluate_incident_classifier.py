@@ -1,18 +1,49 @@
 import csv
 import json
-from pathlib import Path
 import os
+from pathlib import Path
+
 import joblib
 from sklearn.metrics import accuracy_score
 
 
-EVALUATION_DATASET_PATH = Path(
-    "/data/incident_evaluation.csv"
-)
+TRAINING_DIR = Path(__file__).resolve().parent
+BACKEND_DIR = TRAINING_DIR.parent
+REPO_DIR = BACKEND_DIR.parent
+ARTIFACTS_DIR = BACKEND_DIR / "artifacts"
 
-CANDIDATE_METADATA_PATH = Path(
-    "/app/artifacts/candidate_incident_classifier_metadata.json"
-)
+EVALUATION_DATASET_CANDIDATES = [
+    Path("/data/incident_evaluation.csv"),
+    REPO_DIR / "sample-data" / "incident_evaluation.csv",
+]
+
+METADATA_CANDIDATES = [
+    Path("/app/artifacts/candidate_incident_classifier_metadata.json"),
+    ARTIFACTS_DIR / "candidate_incident_classifier_metadata.json",
+    Path("/app/artifacts/incident_classifier_metadata.json"),
+    ARTIFACTS_DIR / "incident_classifier_metadata.json",
+]
+
+MODEL_CANDIDATES = [
+    Path("/app/artifacts/incident_classifier.joblib"),
+    ARTIFACTS_DIR / "incident_classifier.joblib",
+]
+
+
+def resolve_evaluation_dataset_path() -> Path:
+    override = os.getenv("EVALUATION_DATASET_PATH")
+
+    if override:
+        return Path(override)
+
+    for candidate in EVALUATION_DATASET_CANDIDATES:
+        if candidate.exists():
+            return candidate
+
+    raise FileNotFoundError(
+        "Evaluation dataset not found. Set EVALUATION_DATASET_PATH or run "
+        "from a checkout that contains sample-data/incident_evaluation.csv."
+    )
 
 
 def build_incident_text(row: dict[str, str]) -> str:
@@ -26,7 +57,14 @@ def build_incident_text(row: dict[str, str]) -> str:
 
 
 def load_evaluation_rows() -> list[dict[str, str]]:
-    with EVALUATION_DATASET_PATH.open(
+    evaluation_dataset_path = resolve_evaluation_dataset_path()
+
+    if not evaluation_dataset_path.exists():
+        raise FileNotFoundError(
+            f"Evaluation dataset not found: {evaluation_dataset_path}"
+        )
+
+    with evaluation_dataset_path.open(
         encoding="utf-8",
         newline="",
     ) as file:
@@ -39,13 +77,28 @@ def load_candidate_model_path() -> Path:
     if model_path:
         return Path(model_path)
 
-    metadata = json.loads(
-        CANDIDATE_METADATA_PATH.read_text(
-            encoding="utf-8",
-        )
-    )
+    for metadata_path in METADATA_CANDIDATES:
+        if not metadata_path.exists():
+            continue
 
-    return Path(metadata["candidate_model_path"])
+        metadata = json.loads(
+            metadata_path.read_text(encoding="utf-8")
+        )
+
+        for key in ("candidate_model_path", "active_model_path"):
+            candidate = metadata.get(key)
+
+            if candidate and Path(candidate).exists():
+                return Path(candidate)
+
+    for candidate in MODEL_CANDIDATES:
+        if candidate.exists():
+            return candidate
+
+    raise FileNotFoundError(
+        "No trained model found. Run training/train_incident_classifier.py "
+        "or set MODEL_PATH."
+    )
 
 
 def main() -> None:

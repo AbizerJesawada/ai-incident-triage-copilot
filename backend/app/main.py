@@ -530,7 +530,15 @@ def list_incidents(
         )
 
     if severity:
-        statement = statement.where(Incident.severity == severity)
+        # The UI shows and filters by the classifier's predicted severity, so
+        # fall back to the reported value only when a prediction is missing.
+        statement = statement.where(
+            func.coalesce(
+                Incident.predicted_severity,
+                Incident.severity,
+            )
+            == severity
+        )
 
     if status_filter:
         statement = statement.where(Incident.status == status_filter)
@@ -582,7 +590,13 @@ def list_incidents_page(
     filters = list(scope_filters)
 
     if severity:
-        filters.append(Incident.severity == severity)
+        filters.append(
+            func.coalesce(
+                Incident.predicted_severity,
+                Incident.severity,
+            )
+            == severity
+        )
 
     if status_filter:
         filters.append(Incident.status == status_filter)
