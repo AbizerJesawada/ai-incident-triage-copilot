@@ -482,7 +482,7 @@ npm run build
 
 Fix Memory tests cover repeat detection, unrelated incidents, stop-word-only input, step extraction, signature normalization, coverage insights, API access control, and idempotent reuse recording. Access-control tests verify that classifier endpoints require login, that reviews use the authenticated engineer's name, and that the generic update endpoint cannot bypass the resolution workflow. Further suites cover assignment, timeline notes, duplicate merge, PIR generation, SLO burn/on-call, bulk notification reads, Redis limiter fallback/pruning, cost-sensitive severity, and semantic-search fallback.
 
-The suite currently has 99 backend tests.
+The suite currently has 102 backend tests.
 
 ### Browser end-to-end tests
 

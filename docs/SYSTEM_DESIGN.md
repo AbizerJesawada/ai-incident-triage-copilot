@@ -30,7 +30,7 @@ without an explicit engineer action.
 | | |
 |---|---|
 | Stack | FastAPI + SQLAlchemy + PostgreSQL (pgvector), React (Vite), scikit-learn, Gemini |
-| Size | ~10k lines of backend Python plus the React frontend, 14 tables, 52 API paths (35 GET), 99 backend tests |
+| Size | ~10k lines of backend Python plus the React frontend, 14 tables, 52 API paths (35 GET), 102 backend tests |
 | Deployment | Single Docker container on Render free tier + Render Postgres + Render Redis |
 | Portability | The same image runs locally via Docker Compose with an in-memory rate limiter |
 
