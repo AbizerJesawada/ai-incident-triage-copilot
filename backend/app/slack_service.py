@@ -11,9 +11,26 @@ SLACK_POST_MESSAGE_URL = (
 )
 
 
-def send_engineer_review_alert(
+class SlackDeliveryError(RuntimeError):
+    """Slack was configured but the delivery attempt failed."""
+
+
+def is_slack_configured() -> bool:
+    return bool(
+        os.getenv("SLACK_BOT_TOKEN", "").strip()
+        and os.getenv("SLACK_CHANNEL_ID", "").strip()
+    )
+
+
+def post_engineer_review_alert(
     incident: Incident,
 ) -> dict[str, str] | None:
+    """Deliver the review alert. Raises on transport or API failure.
+
+    Returns None when Slack is not configured, so callers can distinguish
+    "nothing to do" from "tried and failed".
+    """
+
     bot_token = os.getenv("SLACK_BOT_TOKEN")
     channel_id = os.getenv("SLACK_CHANNEL_ID")
 
@@ -44,21 +61,10 @@ def send_engineer_review_alert(
         method="POST",
     )
 
-    try:
-        with urlopen(request, timeout=5) as response:
-            payload = json.loads(
-                response.read().decode("utf-8")
-            )
-    except (
-        HTTPError,
-        URLError,
-        TimeoutError,
-        OSError,
-        ValueError,
-    ):
-        # Slack is advisory. A network failure or a non-JSON proxy response
-        # must never block incident intake.
-        return None
+    with urlopen(request, timeout=5) as response:
+        payload = json.loads(
+            response.read().decode("utf-8")
+        )
 
     if (
         not isinstance(payload, dict)
@@ -66,9 +72,33 @@ def send_engineer_review_alert(
         or not payload.get("channel")
         or not payload.get("ts")
     ):
-        return None
+        raise SlackDeliveryError(
+            f"Slack rejected the review alert: {payload!r}"
+        )
 
     return {
         "channel_id": str(payload["channel"]),
         "message_ts": str(payload["ts"]),
     }
+
+
+def send_engineer_review_alert(
+    incident: Incident,
+) -> dict[str, str] | None:
+    """Advisory wrapper: Slack failures must never block incident intake.
+
+    Used by code paths that treat Slack as best-effort inline. The queued
+    delivery path uses :func:`post_engineer_review_alert` so failures retry.
+    """
+
+    try:
+        return post_engineer_review_alert(incident)
+    except (
+        SlackDeliveryError,
+        HTTPError,
+        URLError,
+        TimeoutError,
+        OSError,
+        ValueError,
+    ):
+        return None

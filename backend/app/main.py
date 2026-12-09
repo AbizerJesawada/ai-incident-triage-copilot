@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -27,7 +28,9 @@ from app.config import (
     build_readiness_report,
     log_environment_validation,
 )
-from app.database import Base, engine, get_db
+from app.database import Base, SessionLocal, engine, get_db
+
+logger = logging.getLogger("app.main")
 from app.escalation_router import route_incident
 from app.fix_memory_service import (
     build_fix_memory,
@@ -226,7 +229,23 @@ def _current_on_call_name(
 async def lifespan(app: FastAPI):
     log_environment_validation()
     Base.metadata.create_all(bind=engine)
+
+    from app import task_queue
+    from app import notification_service  # noqa: F401 - registers job handlers
+
+    with SessionLocal() as db:
+        reclaimed = task_queue.reclaim_stale_jobs(db)
+        if reclaimed:
+            logger.info(
+                "reclaimed %s background job(s) left running by a prior boot",
+                reclaimed,
+            )
+
+    task_queue.start_background_worker()
+
     yield
+
+    task_queue.stop_background_worker()
 
 
 app = FastAPI(

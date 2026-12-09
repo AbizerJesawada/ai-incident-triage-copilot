@@ -2,10 +2,13 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     DateTime,
     Float,
     ForeignKey,
+    Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -485,4 +488,50 @@ class FixMemoryReuse(Base):
     reused_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
+    )
+
+
+class BackgroundJob(Base):
+    """A unit of deferred side-effect work (for example a Slack delivery).
+
+    Jobs are enqueued inside the same database transaction as the business
+    write that needs them, so a committed row always has its follow-up work
+    queued. The in-process worker claims pending jobs with an optimistic
+    UPDATE, which is portable across PostgreSQL and SQLite.
+    """
+
+    __tablename__ = "background_jobs"
+    __table_args__ = (
+        Index(
+            "ix_background_jobs_claim",
+            "status",
+            "run_after",
+        ),
+    )
+
+    JOB_DELIVER_NOTIFICATION_SLACK = "deliver_notification_slack"
+
+    id: Mapped[UUID] = mapped_column(
+        SQLAlchemyUUID(as_uuid=True),
+        primary_key=True,
+        default=uuid4,
+    )
+    job_type: Mapped[str] = mapped_column(String(50))
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=5)
+    run_after: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+    )
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
     )

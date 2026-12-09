@@ -14,6 +14,10 @@ os.environ.setdefault("RATE_LIMIT_ENABLED", "false")
 # deterministic TF-IDF unless PGVECTOR_TEST_ENABLED=1 is set explicitly.
 os.environ.setdefault("SEMANTIC_SEARCH_ENABLED", "false")
 
+# The background worker drains the queue on a thread. Tests drive the queue
+# deterministically by calling the drain functions directly.
+os.environ.setdefault("BACKGROUND_WORKER_ENABLED", "false")
+
 from app import models  # noqa: E402,F401
 from app.database import Base, engine  # noqa: E402
 

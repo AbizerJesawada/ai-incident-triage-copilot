@@ -30,7 +30,7 @@ without an explicit engineer action.
 | | |
 |---|---|
 | Stack | FastAPI + SQLAlchemy + PostgreSQL (pgvector), React (Vite), scikit-learn, Gemini |
-| Size | ~9.5k lines of backend Python plus the React frontend, 14 tables, 51 API paths (34 GET), 84 backend tests |
+| Size | ~9.5k lines of backend Python plus the React frontend, 14 tables, 51 API paths (34 GET), 95 backend tests |
 | Deployment | Single Docker container on Render free tier + Render Postgres + Render Redis |
 | Portability | The same image runs locally via Docker Compose with an in-memory rate limiter |
 
@@ -173,8 +173,9 @@ and delegates to service modules:
 | `fix_memory_service.py` | Store verified resolutions; reuse them as remediation suggestions |
 | `triage_service.py`, `services.py` | Incident creation, triage assembly, resolution flow |
 | `llm_service.py` | Gemini calls with bounded retries + model fallback (§9) |
-| `notification_service.py` | In-app notifications, unread/read/bulk-read |
-| `slack_service.py`, `slack_event_service.py` | Slack posting + inbound event verification |
+| `notification_service.py` | In-app notifications (created synchronously); Slack delivery is queued to the background worker |
+| `task_queue.py` | Database-backed job queue + in-process worker thread; retries with squared backoff, dead-letters after `max_attempts` |
+| `slack_service.py`, `slack_event_service.py` | Slack posting (strict path for the queue, advisory wrapper for inline use) + inbound event verification |
 | `sla_service.py`, `analytics_service.py` | SLA breach detection, SLO burn-rate, analytics |
 | `auth_service.py`, `auth_dependencies.py` | JWT auth, roles (`engineer`, `admin`), route guards |
 | `rate_limit.py` | Token-bucket limiter — Redis when configured, in-memory otherwise |
@@ -362,7 +363,10 @@ because "which deploy broke this" must be explainable to the on-call engineer.
   through it.
 - **Notifications:** in-app with unread counts, single read, bulk read-all;
   Slack delivery when configured (bot token + channel, inbound events
-  verified by signing secret).
+  verified by signing secret). The in-app row is created synchronously in the
+  incident-creation transaction, so unread counts are exact; the Slack HTTP
+  call is delivered by the background job queue with retries, because a
+  network call inside intake must never block or fail incident creation.
 - **Fix memory:** resolving an incident with a verified fix stores it; future
   similar incidents surface "last time this was fixed by X" with reuse counts.
 - **Briefing history:** snapshots are saved so an engineer can compare what
@@ -453,6 +457,7 @@ flowchart TB
 | pgvector missing | Similar-incident search degrades | TF-IDF cosine path (documented as expected, not an outage) |
 | Embedding dimension mismatch | Inserts would fail | Service reads stored dimension; degrades to TF-IDF instead of failing |
 | Redis down | Rate limiter loses shared state | In-memory limiter (per-process); `/ready` reports limiter health |
+| Slack delivery fails | Alert delayed, not lost | Queued job retries with squared backoff (5 s → 300 s cap), dead-letters after `max_attempts`; `/ready` reports queue counters |
 | Instance asleep (free tier) | 30–60 s first request | Keep-warm cron + client wake-up banner + read retries |
 | Migration failure at deploy | New instance won't serve | Fails fast instead of serving against mismatched schema (intentional) |
 | Lost write response | Possible duplicate on retry | Frontend refuses to auto-retry non-idempotent writes |
@@ -465,9 +470,13 @@ flowchart TB
 The current single-process design is honest about its ceiling. In order of
 when it would bite:
 
-1. **Extract async work** — correlation refresh, notifications, and Slack
-   delivery move to a worker + queue (the service modules are already
-   session-scoped and side-effect-local, so the seam exists).
+1. **Extract async work** — ✅ **done** (2026-12-09): Slack delivery of review
+   alerts moved to a database-backed queue drained by an in-process worker
+   thread (`task_queue.py`, migration `0004_background_jobs`). The in-app
+   notification row stays synchronous so unread counts are exact, and
+   correlation refresh stays synchronous because it is pure local DB work
+   that the UI reads immediately. The service modules were already
+   session-scoped and side-effect-local, so the seam existed.
 2. **Postgres → managed instance types** — connection pooling (pgbouncer)
    before concurrency.
 3. **Model serving** — artifacts move to object storage with versioned
@@ -504,7 +513,7 @@ changes around it.
 
 | Check | Result |
 |---|---|
-| Backend tests | 84 passed |
+| Backend tests | 95 passed (incl. 11 queue tests) |
 | Frontend lint + build | clean (246.82 kB / 72.08 kB gzip) |
 | Browser E2E (8 flows) | all pass, no console problems |
 | Local API GET routes | 34/34 OK |

@@ -276,6 +276,8 @@ Do **not** use `docker compose down -v` unless you intentionally want to delete 
 | `SEMANTIC_SEARCH_ENABLED` | No | Enables pgvector retrieval; TF-IDF remains the fallback. |
 | `GEMINI_EMBEDDING_MODEL` | No | Embedding model. Defaults to `gemini-embedding-001`. |
 | `GEMINI_EMBEDDING_DIMENSION` | No | Embedding dimensions. Defaults to `768` and must match the `vector` column; changing it on an existing database requires reindexing. |
+| `BACKGROUND_WORKER_ENABLED` | No | Enables the in-process job queue worker that delivers Slack review alerts. Defaults to `true`; tests set `false`. |
+| `BACKGROUND_WORKER_POLL_SECONDS` | No | How often the worker polls for due jobs. Defaults to `2.0` (clamped to 0.2–60). |
 
 ---
 
@@ -479,7 +481,7 @@ npm run build
 
 Fix Memory tests cover repeat detection, unrelated incidents, stop-word-only input, step extraction, signature normalization, coverage insights, API access control, and idempotent reuse recording. Access-control tests verify that classifier endpoints require login, that reviews use the authenticated engineer's name, and that the generic update endpoint cannot bypass the resolution workflow. Further suites cover assignment, timeline notes, duplicate merge, PIR generation, SLO burn/on-call, bulk notification reads, Redis limiter fallback/pruning, cost-sensitive severity, and semantic-search fallback.
 
-The suite currently has 84 backend tests.
+The suite currently has 95 backend tests.
 
 ### Browser end-to-end tests
 

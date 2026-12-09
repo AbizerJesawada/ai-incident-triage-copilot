@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.ml_classifier import get_artifact_dir, get_model_path
 from app.rate_limit import rate_limit_health
+from app.task_queue import queue_health
 
 logger = logging.getLogger("app.config")
 
@@ -138,6 +139,7 @@ def build_readiness_report(db: Session) -> dict[str, object]:
     checks["slack"] = {
         "configured": bool(os.getenv("SLACK_BOT_TOKEN", "").strip()),
     }
+    checks["background_jobs"] = queue_health()
 
     required_ok = bool(checks["database"]["ok"]) and bool(  # type: ignore[index]
         checks["model_artifact"]["ok"]  # type: ignore[index]
