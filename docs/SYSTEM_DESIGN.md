@@ -30,7 +30,7 @@ without an explicit engineer action.
 | | |
 |---|---|
 | Stack | FastAPI + SQLAlchemy + PostgreSQL (pgvector), React (Vite), scikit-learn, Gemini |
-| Size | ~9.5k lines of backend Python plus the React frontend, 14 tables, 51 API paths (34 GET), 95 backend tests |
+| Size | ~10k lines of backend Python plus the React frontend, 14 tables, 52 API paths (35 GET), 99 backend tests |
 | Deployment | Single Docker container on Render free tier + Render Postgres + Render Redis |
 | Portability | The same image runs locally via Docker Compose with an in-memory rate limiter |
 
@@ -482,9 +482,13 @@ when it would bite:
 3. **Model serving** — artifacts move to object storage with versioned
    promotion; multiple replicas must share the active-model pointer (today it
    is a file in the image, promoted by a script).
-4. **Observability** — the `llm_generation_logs` table becomes the seed for
-   real dashboards (latency/cost/fallback-rate per model) before instance
-   count grows.
+4. **Observability** — ✅ **partially done** (2026-12-09): generation logs now
+   carry a `surface` tag (migration `0005`) and
+   `GET /llm-operations/summary` aggregates per-model and per-surface call
+   counts, success/fallback rates, latency (avg/p95), token spend, and
+   grounding quality over a trailing window. The `llm_generation_logs` table
+   is the seed for real dashboards (latency/cost/fallback-rate per model)
+   before instance count grows.
 5. **Webhooks instead of polling** in the frontend once there is a push channel.
 
 None of these require rewriting the domain logic; they are infrastructure

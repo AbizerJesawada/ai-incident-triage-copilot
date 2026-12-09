@@ -244,6 +244,10 @@ class LLMGenerationLog(Base):
         SQLAlchemyUUID(as_uuid=True),
         ForeignKey("incidents.id", ondelete="CASCADE"),
     )
+    surface: Mapped[str | None] = mapped_column(
+        String(30),
+        nullable=True,
+    )
     model_name: Mapped[str] = mapped_column(String(100))
     grounding_status: Mapped[str | None] = mapped_column(
         String(30),

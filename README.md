@@ -341,6 +341,7 @@ Do **not** use `docker compose down -v` unless you intentionally want to delete 
 | `GET` | `/incidents/{id}/briefings` | Engineer | Saved briefing snapshots. |
 | `GET` | `/incidents/{id}/llm-generation-logs` | Engineer | LLM audit logs. |
 | `GET` | `/llm-generation-summary` | Engineer | LLM quality/cost summary. |
+| `GET` | `/llm-operations/summary?hours=168` | Engineer | Per-model and per-surface LLM statistics: call counts, success/fallback rates, latency (avg/p95), token spend, grounding quality. |
 | `GET` | `/analytics/incidents` | Engineer | Incident analytics. |
 | `GET` | `/analytics/resolutions` | Engineer | Resolution history. |
 | `GET` | `/analytics/sla-burn` | Engineer | Per-service SLO burn rate and on-call owner. |
@@ -481,7 +482,7 @@ npm run build
 
 Fix Memory tests cover repeat detection, unrelated incidents, stop-word-only input, step extraction, signature normalization, coverage insights, API access control, and idempotent reuse recording. Access-control tests verify that classifier endpoints require login, that reviews use the authenticated engineer's name, and that the generic update endpoint cannot bypass the resolution workflow. Further suites cover assignment, timeline notes, duplicate merge, PIR generation, SLO burn/on-call, bulk notification reads, Redis limiter fallback/pruning, cost-sensitive severity, and semantic-search fallback.
 
-The suite currently has 95 backend tests.
+The suite currently has 99 backend tests.
 
 ### Browser end-to-end tests
 

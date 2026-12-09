@@ -60,6 +60,7 @@ from app.models import (
     RemediationRecommendation,
     User,
 )
+from app.llm_observability import summarize_generation_logs
 from app.notification_service import (
     create_review_notification_if_needed,
 )
@@ -102,6 +103,7 @@ from app.schemas import (
     IncidentUpdate,
     LLMGenerationLogResponse,
     LLMGenerationSummaryResponse,
+    LLMOperationsSummaryResponse,
     OnCallScheduleCreate,
     OnCallScheduleResponse,
     PaginatedIncidentsResponse,
@@ -1726,6 +1728,7 @@ def generate_incident_post_incident_review(
         db.add(
             LLMGenerationLog(
                 incident_id=incident.id,
+                surface="post_incident_review",
                 model_name=os.getenv(
                     "GEMINI_MODEL",
                     "gemini-3.5-flash",
@@ -1769,6 +1772,7 @@ def generate_incident_post_incident_review(
     db.add(
         LLMGenerationLog(
             incident_id=incident.id,
+            surface="post_incident_review",
             model_name=str(result["model_name"]),
             grounding_status="unverified",
             status="success",
@@ -2623,6 +2627,7 @@ def get_incident_briefing(
 
         failed_log = LLMGenerationLog(
             incident_id=incident.id,
+            surface="briefing",
             model_name="unknown",
             status="error",
             latency_ms=latency_ms,
@@ -2697,6 +2702,7 @@ def get_incident_briefing(
 
     success_log = LLMGenerationLog(
         incident_id=incident.id,
+        surface="briefing",
         model_name=str(llm_result["model_name"]),
         grounding_status=grounding_status,
         status="success",
@@ -2876,6 +2882,19 @@ def get_llm_generation_summary(
         "total_prompt_tokens": int(total_prompt_tokens),
         "total_response_tokens": int(total_response_tokens),
     }
+
+@app.get(
+    "/llm-operations/summary",
+    response_model=LLMOperationsSummaryResponse,
+)
+def get_llm_operations_summary(
+    hours: int = Query(default=168, ge=1, le=2160),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_engineer),
+) -> dict[str, object]:
+    """Per-model and per-surface LLM statistics over a trailing window."""
+
+    return summarize_generation_logs(db=db, hours=hours)
 
 @app.get(
     "/engineer-notifications",

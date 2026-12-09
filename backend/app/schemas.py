@@ -452,6 +452,25 @@ class LLMGenerationSummaryResponse(BaseModel):
     total_prompt_tokens: int
     total_response_tokens: int
 
+class LLMModelStatistics(BaseModel):
+    calls: int
+    successful_calls: int
+    failed_calls: int
+    average_latency_ms: float | None
+    p95_latency_ms: float | None
+    total_prompt_tokens: int
+    total_response_tokens: int
+    grounded_calls: int
+    success_rate: float | None
+
+class LLMOperationsSummaryResponse(BaseModel):
+    window_hours: int
+    totals: LLMModelStatistics
+    fallback_calls: int
+    fallback_rate: float | None
+    by_model: dict[str, LLMModelStatistics]
+    by_surface: dict[str, LLMModelStatistics]
+
 class EngineerNotificationResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
