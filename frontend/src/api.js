@@ -372,6 +372,10 @@ export function getSlaBurnRate(windowHours = 24) {
   return request(`/analytics/sla-burn?window_hours=${windowHours}`);
 }
 
+export function getLlmOperationsSummary(windowHours = 168) {
+  return request(`/llm-operations/summary?hours=${windowHours}`);
+}
+
 export function getOnCallSchedules() {
   return request("/on-call");
 }

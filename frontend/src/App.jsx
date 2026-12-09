@@ -29,6 +29,7 @@ import {
   getResolutionHistory,
   getReviewQueue,
   getSimilarIncidents,
+  getLlmOperationsSummary,
   getSlaBurnRate,
   loginUser,
   markAllEngineerNotificationsRead,
@@ -269,6 +270,9 @@ function App() {
   const [burnRate, setBurnRate] = useState(null);
   const [burnState, setBurnState] = useState("idle");
   const [burnError, setBurnError] = useState("");
+  const [llmOps, setLlmOps] = useState(null);
+  const [llmOpsState, setLlmOpsState] = useState("idle");
+  const [llmOpsError, setLlmOpsError] = useState("");
   const [onCallSchedules, setOnCallSchedules] = useState([]);
   const [onCallState, setOnCallState] = useState("idle");
   const [onCallError, setOnCallError] = useState("");
@@ -1367,6 +1371,19 @@ function App() {
     }
   }
 
+  async function loadLlmOperations() {
+    setLlmOpsState("loading");
+    setLlmOpsError("");
+
+    try {
+      setLlmOps(await getLlmOperationsSummary(720));
+      setLlmOpsState("ready");
+    } catch (error) {
+      setLlmOpsError(error.message);
+      setLlmOpsState("error");
+    }
+  }
+
   async function loadOnCallSchedules() {
     setOnCallState("loading");
     setOnCallError("");
@@ -1500,6 +1517,7 @@ function App() {
       loadEngineers();
       loadBurnRate();
       loadOnCallSchedules();
+      loadLlmOperations();
     }
   }
 
@@ -2146,6 +2164,7 @@ function App() {
                   onClick={() => {
                     loadBurnRate();
                     loadOnCallSchedules();
+                    loadLlmOperations();
                   }}
                 >
                   Refresh reliability
@@ -2328,6 +2347,69 @@ function App() {
                       </li>
                     ))}
                   </ul>
+                )}
+              </div>
+
+              <div className="oncall-panel llm-ops-panel">
+                <h4>AI usage (last 30 days)</h4>
+
+                {llmOpsState === "loading" && (
+                  <p className="state-message">Loading AI usage...</p>
+                )}
+
+                {llmOpsState === "error" && (
+                  <p className="error-message">{llmOpsError}</p>
+                )}
+
+                {llmOpsState === "ready" && llmOps
+                  && llmOps.totals.calls === 0 && (
+                  <p className="empty-note">
+                    No AI generations recorded in this window.
+                  </p>
+                )}
+
+                {llmOpsState === "ready" && llmOps
+                  && llmOps.totals.calls > 0 && (
+                  <>
+                    <div className="burn-table">
+                      <div className="burn-row burn-header">
+                        <span>Model</span>
+                        <span>Calls</span>
+                        <span>Avg ms</span>
+                        <span>p95 ms</span>
+                        <span>Tokens in/out</span>
+                      </div>
+                      {Object.entries(llmOps.by_model).map(
+                        ([model, stats]) => (
+                          <div className="burn-row" key={model}>
+                            <span>{model}</span>
+                            <span>{stats.calls}</span>
+                            <span>
+                              {stats.average_latency_ms ?? "–"}
+                            </span>
+                            <span>{stats.p95_latency_ms ?? "–"}</span>
+                            <span>
+                              {stats.total_prompt_tokens}
+                              {"/"}
+                              {stats.total_response_tokens}
+                            </span>
+                          </div>
+                        ),
+                      )}
+                    </div>
+                    <p className="empty-note">
+                      {`Fallback rate: ${
+                        llmOps.fallback_rate == null
+                          ? "n/a"
+                          : Math.round(llmOps.fallback_rate * 100) + "%"
+                      }`}
+                      {" · "}
+                      {`Surfaces: ${
+                        Object.keys(llmOps.by_surface).join(", ")
+                          || "unlabeled"
+                      }`}
+                    </p>
+                  </>
                 )}
               </div>
             </section>
