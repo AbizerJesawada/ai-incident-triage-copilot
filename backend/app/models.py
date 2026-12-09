@@ -539,3 +539,57 @@ class BackgroundJob(Base):
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
     )
+
+
+class ModelRegistry(Base):
+    """Versioned pointer to the active classifier artifact.
+
+    The joblib file remains the load mechanism (it ships inside the image),
+    but the database row is the shared source of truth for *which* version is
+    active: promoting a candidate writes a row, previous active versions are
+    retired, and the metadata endpoint reports the registry version so every
+    replica and operator agrees on what is running.
+    """
+
+    __tablename__ = "model_registry"
+
+    id: Mapped[UUID] = mapped_column(
+        SQLAlchemyUUID(as_uuid=True),
+        primary_key=True,
+        default=uuid4,
+    )
+    version: Mapped[str] = mapped_column(String(100), unique=True)
+    artifact_filename: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(20), default="candidate")
+    category_accuracy: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+    severity_accuracy: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+    )
+    training_row_count: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+    )
+    dataset_path: Mapped[str | None] = mapped_column(
+        String(300),
+        nullable=True,
+    )
+    trained_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    promoted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    promoted_by: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+    )

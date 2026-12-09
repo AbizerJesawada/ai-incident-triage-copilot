@@ -49,12 +49,44 @@ def main() -> None:
         encoding="utf-8",
     )
 
+    _record_in_registry(candidate_metadata)
+
     print(
         "Promoted candidate model to active model:"
         f" {candidate_metadata['model_version']}"
     )
     print(f"Active model path: {ACTIVE_MODEL_PATH}")
     print(f"Active metadata path: {ACTIVE_METADATA_PATH}")
+
+
+def _record_in_registry(candidate_metadata: dict) -> None:
+    """Write the promotion to the model registry (best-effort).
+
+    The artifact file promotion has already happened, so a database problem
+    must not fail the script; it is retried by the next promotion. The
+    registry exists so every replica and operator agrees on which version is
+    active without reading files.
+    """
+
+    from app.database import SessionLocal
+    from app.model_registry import record_promotion
+
+    try:
+        with SessionLocal() as db:
+            row = record_promotion(
+                db,
+                version=str(candidate_metadata["model_version"]),
+                metadata=candidate_metadata,
+            )
+            db.commit()
+            active_version = row.version
+
+        print(f"Registry updated: {active_version} is active")
+    except Exception as error:  # noqa: BLE001 - promotion already succeeded
+        print(
+            "WARNING: could not update the model registry"
+            f" ({type(error).__name__}: {error})"
+        )
 
 
 if __name__ == "__main__":

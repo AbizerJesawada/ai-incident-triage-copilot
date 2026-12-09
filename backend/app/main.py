@@ -45,6 +45,7 @@ from app.llm_service import (
     validate_briefing_evidence,
 )
 from app.ml_classifier import get_model_metadata, predict_incident
+from app.model_registry import active_model_info
 from app.models import (
     BriefingSnapshot,
     ChangeEvent,
@@ -1883,15 +1884,19 @@ def classify_incident(
 
 @app.get("/ml/model-metadata")
 def get_incident_classifier_metadata(
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict:
     try:
-        return get_model_metadata()
+        metadata = get_model_metadata()
     except FileNotFoundError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(error),
         ) from error
+
+    metadata["registry"] = active_model_info(db)
+    return metadata
 
 
 @app.post(

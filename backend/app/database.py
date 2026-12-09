@@ -36,7 +36,39 @@ else:
         database=POSTGRES_DB,
     )
 
-engine = create_engine(DATABASE_URL)
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+
+    try:
+        return int(raw) if raw else default
+    except ValueError:
+        return default
+
+
+def _engine_kwargs() -> dict:
+    """Connection-pool tuning for PostgreSQL.
+
+    ``pool_pre_ping`` recovers silently from connections dropped by the
+    managed database or NAT gateways; sizes are configurable so a paid
+    multi-replica deployment can tune them without code changes. SQLite (the
+    unit-test fallback) does not accept QueuePool arguments, so tuning is
+    applied to PostgreSQL URLs only.
+    """
+
+    if not str(DATABASE_URL).startswith("postgresql"):
+        return {}
+
+    return {
+        "pool_pre_ping": True,
+        "pool_size": _env_int("DB_POOL_SIZE", 5),
+        "max_overflow": _env_int("DB_MAX_OVERFLOW", 10),
+        "pool_timeout": _env_int("DB_POOL_TIMEOUT", 30),
+        "pool_recycle": _env_int("DB_POOL_RECYCLE_SECONDS", 1800),
+    }
+
+
+engine = create_engine(DATABASE_URL, **_engine_kwargs())
 
 SessionLocal = sessionmaker(
     autocommit=False,
