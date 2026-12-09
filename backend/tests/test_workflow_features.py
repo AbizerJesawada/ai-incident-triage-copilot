@@ -274,7 +274,7 @@ def test_post_incident_review_requires_resolution_and_persists(
         }
 
     monkeypatch.setattr(
-        "app.main.generate_post_incident_review",
+        "app.routers.reviews.generate_post_incident_review",
         fake_generate,
     )
 
@@ -324,7 +324,7 @@ def test_post_incident_review_falls_back_to_stored_facts(
         raise RuntimeError("provider unavailable")
 
     monkeypatch.setattr(
-        "app.main.generate_post_incident_review",
+        "app.routers.reviews.generate_post_incident_review",
         failing_generate,
     )
 

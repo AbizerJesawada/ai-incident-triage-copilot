@@ -4,7 +4,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
 
-import app.main as main_module
+import app.main  # noqa: F401 - keeps router modules registered
 from app.auth_service import create_access_token, hash_password
 from app.database import SessionLocal
 from app.main import app
@@ -112,8 +112,7 @@ def test_briefing_generation_saves_a_comparable_snapshot(
         }
 
     monkeypatch.setattr(
-        main_module,
-        "generate_incident_briefing",
+        "app.routers.investigation.generate_incident_briefing",
         fake_generate,
     )
 
@@ -152,8 +151,7 @@ def test_briefing_falls_back_to_stored_facts(monkeypatch) -> None:
         raise RuntimeError("provider unavailable")
 
     monkeypatch.setattr(
-        main_module,
-        "generate_incident_briefing",
+        "app.routers.investigation.generate_incident_briefing",
         failing_generate,
     )
 
