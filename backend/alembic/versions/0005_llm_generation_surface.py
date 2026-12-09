@@ -18,10 +18,21 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column(
-        "llm_generation_logs",
-        sa.Column("surface", sa.String(30), nullable=True),
-    )
+    # The baseline revision builds the schema from the current SQLAlchemy
+    # metadata, which already contains this column on fresh databases. Guard
+    # the incremental add so both fresh and upgraded databases converge.
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    columns = {
+        column["name"]
+        for column in inspector.get_columns("llm_generation_logs")
+    }
+
+    if "surface" not in columns:
+        op.add_column(
+            "llm_generation_logs",
+            sa.Column("surface", sa.String(30), nullable=True),
+        )
 
 
 def downgrade() -> None:
