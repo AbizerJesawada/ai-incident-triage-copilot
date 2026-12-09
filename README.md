@@ -74,6 +74,10 @@ Report → Predict → Route → Correlate → Investigate → Resolve → Remem
 
 The last two steps are powered by Fix Memory.
 
+For the full architecture — components, data model, ML and LLM subsystems,
+correlation scoring, failure modes, and the scaling path — see
+[docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md).
+
 ---
 
 ## Feature highlights
