@@ -20,6 +20,19 @@ def _clear_jobs() -> None:
         db.commit()
 
 
+def _delete_fixture_rows(incident_id, notification_id) -> None:
+    """Remove the incident and notification a test created.
+
+    Tests run against the local development database as well as CI's fresh
+    database; without this, every run leaks fixture rows into the dev data.
+    """
+
+    with SessionLocal() as db:
+        db.query(EngineerNotification).filter_by(id=notification_id).delete()
+        db.query(Incident).filter_by(id=incident_id).delete()
+        db.commit()
+
+
 def _register_temp_handler(job_type: str, calls: list, behavior) -> None:
     task_queue.register_job_handler(
         job_type,
@@ -298,6 +311,7 @@ def test_slack_job_delivers_and_is_idempotent(monkeypatch) -> None:
         assert task_queue.process_next_job(db) == "done"
         assert sends == [1]
 
+    _delete_fixture_rows(incident_id, notification_id)
     _clear_jobs()
 
 
@@ -356,6 +370,7 @@ def test_slack_job_retries_when_slack_fails(monkeypatch) -> None:
         assert job.status == "pending"
         assert "slack rejected" in job.last_error
 
+    _delete_fixture_rows(incident_id, notification_id)
     _clear_jobs()
 
 
@@ -414,6 +429,7 @@ def test_slack_job_skips_when_not_configured(monkeypatch) -> None:
         assert task_queue.process_next_job(db) == "done"
         assert sends == []
 
+    _delete_fixture_rows(incident_id, notification_id)
     _clear_jobs()
 
 
