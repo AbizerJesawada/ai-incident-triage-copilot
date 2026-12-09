@@ -477,19 +477,26 @@ when it would bite:
    correlation refresh stays synchronous because it is pure local DB work
    that the UI reads immediately. The service modules were already
    session-scoped and side-effect-local, so the seam existed.
-2. **Postgres → managed instance types** — connection pooling (pgbouncer)
-   before concurrency.
-3. **Model serving** — artifacts move to object storage with versioned
-   promotion; multiple replicas must share the active-model pointer (today it
-   is a file in the image, promoted by a script).
-4. **Observability** — ✅ **partially done** (2026-12-09): generation logs now
-   carry a `surface` tag (migration `0005`) and
+2. **Postgres → managed instance types** — partially done at code level
+   (2026-12-09): `pool_pre_ping` and configurable pool sizing
+   (`DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT`,
+   `DB_POOL_RECYCLE_SECONDS`) recover dropped connections silently. Managed
+   instance types and pgbouncer remain a cost decision.
+3. **Model serving** — ✅ **partially done** (2026-12-09): promotions are
+   recorded in a `model_registry` table (migration `0006`) with version,
+   artifact filename, provenance metrics, and timestamps; previous versions
+   are retired and re-promotion is idempotent. `/ml/model-metadata` reports
+   the registry version. The joblib file remains the load mechanism; moving
+   artifacts to object storage remains a paid-tier decision.
+4. **Observability** — ✅ **done at code level** (2026-12-09): generation
+   logs carry a `surface` tag (migration `0005`) and
    `GET /llm-operations/summary` aggregates per-model and per-surface call
    counts, success/fallback rates, latency (avg/p95), token spend, and
-   grounding quality over a trailing window. The `llm_generation_logs` table
-   is the seed for real dashboards (latency/cost/fallback-rate per model)
-   before instance count grows.
-5. **Webhooks instead of polling** in the frontend once there is a push channel.
+   grounding quality; the engineer workspace renders an AI-usage panel from
+   it. Real dashboards remain a future addition.
+5. **Webhooks instead of polling** — not implementable on the free tier (no
+   push infrastructure); polling remains, with the wake-up banner covering
+   cold starts.
 
 None of these require rewriting the domain logic; they are infrastructure
 changes around it.
@@ -508,8 +515,10 @@ changes around it.
   expires 2027-01-05.
 - **Small eval set:** the 1.0 category score on 16 rows is not a general
   accuracy claim.
-- **`main.py` is large** (3,000 lines of routes); the services are modular but
-  the route layer would benefit from splitting per domain.
+- **`main.py` is now an assembly file** (211 lines: lifespan, middleware,
+  router registration). The 59 routes live in eight domain routers under
+  `app/routers/` (auth, incidents, analytics, reviews, investigation, ml,
+  notifications, slack), with shared helpers in `api_shared.py`.
 
 ---
 
