@@ -234,6 +234,11 @@ def test_slack_job_delivers_and_is_idempotent(monkeypatch) -> None:
     _clear_jobs()
     sends: list[int] = []
 
+    monkeypatch.setattr(
+        "app.notification_service.is_slack_configured",
+        lambda: True,
+    )
+
     def fake_post(incident):
         sends.append(1)
         return {"channel_id": "C123", "message_ts": "1700000000.000100"}
@@ -298,6 +303,11 @@ def test_slack_job_delivers_and_is_idempotent(monkeypatch) -> None:
 
 def test_slack_job_retries_when_slack_fails(monkeypatch) -> None:
     _clear_jobs()
+
+    monkeypatch.setattr(
+        "app.notification_service.is_slack_configured",
+        lambda: True,
+    )
 
     def failing_post(incident):
         raise SlackDeliveryError("slack rejected")
